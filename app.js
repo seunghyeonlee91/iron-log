@@ -1,6 +1,6 @@
-import {DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.1.0';
-import {get,putMany} from './storage.js?v=1.1.0';
-import * as cloud from './supabase.js?v=1.1.0';
+import {DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,hiddenExercises,isExerciseHidden,setExerciseHidden,reorderExercise,updateExercise,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.2.0';
+import {get,putMany} from './storage.js?v=1.2.0';
+import * as cloud from './supabase.js?v=1.2.0';
 const el=(q,root=document)=>root.querySelector(q);
 const root=el('#app'),dlg=el('#dialog'),toastEl=el('#toast');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -11,10 +11,20 @@ await cloud.loadCloud();
 if(meta.account&&meta.account!==cloud.info().session?.user?.id)meta={linked:false,revision:null,dirty:false,account:null};
 const previewRef={value:null,signature:null};
 const signature=()=>JSON.stringify(state);
-let committing=false;
-function toast(s){clearTimeout(toastTimer);toastEl.textContent=s;toastEl.style.display='block';toastTimer=setTimeout(()=>toastEl.style.display='none',3800)}
+let committing=false,configSaving=false,suppressClickUntil=0;
+function notice(s,kind='error'){
+ const box=el('#dialogNotice',dlg);if(!box)return;box.textContent=s;box.className='dialog-notice '+kind;box.hidden=!s;
+}
+function toast(s){clearTimeout(toastTimer);if(dlg.open){notice(s,/완료|성공/.test(s)?'success':'error');return}toastEl.textContent=s;toastEl.style.display='block';toastTimer=setTimeout(()=>toastEl.style.display='none',3800)}
 function status(){const b=el('#cloudBadge'),has=cloud.info().session;let label=!has?'로컬 저장':!navigator.onLine?'오프라인':!meta.linked?'연결 대기':meta.dirty?'동기화 대기':'동기화 완료';b.innerHTML='<i></i> '+label}
-function persist(mark=true){if(mark&&meta.linked)meta.dirty=true;let snapshot=structuredClone(state),m=structuredClone(meta);saveQueue=saveQueue.catch(()=>{}).then(async()=>{await putMany({state:snapshot,syncMeta:m})}).catch(e=>{toast('저장 실패: '+e.message);throw e});status();if(mark&&meta.linked){clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncCloud(false),1600)}return saveQueue}
+function persist(mark=true){if(mark&&meta.linked)meta.dirty=true;let snapshot=structuredClone(state),m=structuredClone(meta);saveQueue=saveQueue.catch(()=>{}).then(async()=>{await putMany({state:snapshot,syncMeta:m});if(mark&&meta.linked){clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncCloud(false),1600)}}).catch(e=>{toast('저장 실패: '+e.message);throw e});status();return saveQueue}
+async function saveConfig(change){
+ if(configSaving||committing)throw Error('저장 중입니다. 잠시 기다려 주세요.');
+ configSaving=true;let before=state,dirty=meta.dirty;
+ try{let next=structuredClone(state),result=change(next);state=next;await persist();return result}
+ catch(e){state=before;meta.dirty=dirty;status();throw e}
+ finally{configSaving=false}
+}
 async function syncCloud(manual=true){
  if(cloudBusy||!meta.linked||!cloud.info().session||!navigator.onLine){if(manual)toast('클라우드 연결 또는 인터넷 상태 확인');return}
  cloudBusy=true;
@@ -37,8 +47,11 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 function nav(p){page=p;render();window.scrollTo({top:0,behavior:'instant'})}
 function draw(title,sub,extra=''){return '<div class="hero"><div><div class="eyebrow">IRON LOG</div><h1>'+esc(title)+'</h1><div class="sub">'+esc(sub)+'</div></div>'+extra+'</div>'}
 function chip(t,kind=''){return '<span class="chip '+kind+'">'+esc(t)+'</span>'}
-function dialog(html){dlg.innerHTML=html;dlg.showModal()}
-function close(){dlg.close();dlg.innerHTML='';previewRef.value=null;previewRef.signature=null}
+function dialog(html){
+ dlg.innerHTML='<div class="dialog-heading"><div id="dialogNotice" class="dialog-notice" role="status" aria-live="polite" hidden></div><button type="button" class="dialog-x" data-act="close" aria-label="창 닫기" title="닫기">×</button></div><div class="dialog-content">'+html+'</div>';
+ if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
+}
+function close(){if(committing||configSaving)return;dlg.close();dlg.innerHTML='';previewRef.value=null;previewRef.signature=null}
 function empty(msg){return '<div class="panel empty">'+esc(msg)+'</div>'}
 function showToday(){
  let d=state.draft,day=d?.day||state.settings.day,cycle=d?.cycle||state.settings.cycle,gs=state.groups[day]||[];
@@ -48,15 +61,15 @@ function showToday(){
  '<section class="panel"><div class="row between"><div><div class="muted">오늘 완료</div><span class="number">'+actual+'</span> <span class="muted">/ '+planned+'세트</span></div>'+chip(actual===planned&&planned?'완료':'블라인드 모드',actual===planned?'good':'')+'</div><div class="progress"><div style="width:'+Math.min(100,planned?actual/planned*100:0)+'%"></div></div><div class="row wrap">'+counts.map(c=>chip(c.name+' '+c.actual+'/'+c.planned,c.actual>=c.planned?'good':'')).join('')+'</div>'+(actual?'<div class="draft-state"><span>임시 기록 · 이 기기에 저장</span><button class="small plain danger" data-act="discard">폐기</button></div>':'')+'</section>'+
  (!state.exercises.length?'<section class="panel"><h2>첫 운동을 준비하세요</h2><p class="muted">기존 기록을 가져오거나 운동 종목을 직접 추가하세요. 이전 반복수는 이 화면에 표시되지 않습니다.</p><button class="primary wide" data-act="import">개인 기록 불러오기</button><button class="wide" style="margin-top:8px" data-act="addExercise">종목 추가</button></section>':'')+
  gs.map(g=>{
-  let exercises=currentExercises(state,day).filter(e=>e.groups[day]===g[0]);let c=counts.find(x=>x.name===g[0]);
-  return '<div class="group-title"><h2>'+esc(g[0])+' · '+g[2]+'~'+g[3]+'회</h2>'+chip(c.actual+'/'+c.planned,c.actual>=c.planned?'good':'')+'</div><div class="exgrid">'+exercises.map(e=>exerciseCard(e,day,d,order)).join('')+'</div>'+(exercises.length?'':'<button class="wide plain" data-act="addExercise" data-group="'+esc(g[0])+'">+ 종목 등록</button>')
+  let exercises=currentExercises(state,day).filter(e=>e.groups[day]===g[0]);let c=counts.find(x=>x.name===g[0]),hidden=hiddenExercises(state,day,g[0]);
+  return '<div class="group-title"><h2>'+esc(g[0])+' · '+g[2]+'~'+g[3]+'회</h2><div class="row">'+chip(c.actual+'/'+c.planned,c.actual>=c.planned?'good':'')+'<button class="group-add" data-act="addExercise" data-group="'+esc(g[0])+'" aria-label="'+esc(g[0])+' 종목 추가">+</button></div></div><div class="exgrid" data-group-grid="'+esc(g[0])+'" data-day="'+day+'">'+exercises.map(e=>exerciseCard(e,day,d,order)).join('')+'</div>'+(hidden.length?'<button class="small plain restore-hidden" data-act="showHidden" data-group="'+esc(g[0])+'">숨긴 종목 복원 ('+hidden.length+')</button>':'')
  }).join('')+
  '<div class="row wrap" style="margin-top:16px"><button class="small" data-act="addExercise">+ 종목 추가</button>'+(d?'<button class="small" data-act="editOrder">자동 순서 수정</button><button class="small" data-act="note">메모</button>':'')+'</div>'+
  '<div class="sticky"><button class="primary wide" data-act="settle" '+(!actual?'disabled':'')+'>결산 미리보기 ('+actual+'/'+planned+')</button></div>';
 }
 function exerciseCard(e,day,d,order){
  const id=esc(e.id),sets=(d?.sets||[]).filter(s=>s.exerciseId===e.id),r=order.find(x=>x.exerciseId===e.id),w=d?.weights?.[e.id]??sets.at(-1)?.weight??startWeight(state,e,day),t=target(state,e,day);
- return '<article class="panel exercise" data-ex="'+id+'"><div class="row between"><div><h3>'+esc(e.name)+'</h3><div class="muted">'+t.min+'~'+t.max+'회 · '+sets.length+'세트 입력</div></div>'+(r?chip('순 '+r.order,'good'):chip('미수행'))+'</div>'+
+ return '<article class="panel exercise" data-ex="'+id+'"><div class="row between exercise-header"><div class="grow"><h3><button type="button" class="exercise-name" data-act="editExercise" data-id="'+id+'">'+esc(e.name)+'</button></h3><div class="muted">'+t.min+'~'+t.max+'회 · '+sets.length+'세트 입력</div></div>'+(r?chip('순 '+r.order,'good'):chip('미수행'))+'<button type="button" class="drag-handle" data-act="panelPosition" data-id="'+id+'" aria-label="패널 순서 변경" title="길게 눌러 이동">⠿</button></div>'+
  (sets.length?'<div class="sets">'+sets.map(s=>'<button class="set" data-act="editSet" data-id="'+esc(s.id)+'">'+fmt(s.weight)+'kg · <b>'+s.reps+'</b>회</button>').join('')+'</div>':'')+
  '<div class="entry"><div><label for="w-'+id+'">중량 kg</label><div class="weightfield"><input id="w-'+id+'" data-weight="'+id+'" type="number" inputmode="decimal" min="0" step="any" value="'+w+'"></div></div><div><label for="r-'+id+'">반복수</label><input id="r-'+id+'" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="횟수"></div><button class="primary" data-act="addSet" data-id="'+id+'">+ 기록</button></div>'+
  '<div class="row between" style="margin-top:6px"><div class="row"><button class="small" data-act="weightStep" data-id="'+id+'" data-dir="-1">− '+fmt(e.step||0)+'</button><button class="small" data-act="weightStep" data-id="'+id+'" data-dir="1">+ '+fmt(e.step||0)+'</button></div><button class="small plain" data-act="editExercise" data-id="'+id+'">종목 설정</button></div></article>';
@@ -96,13 +109,35 @@ function showSettings(){
  '<section class="panel"><div class="row between"><h2>종목 및 루틴</h2><button class="small" data-act="addExercise">+ 종목</button></div><div class="row wrap">'+DAYS.map(d=>'<button class="small" data-act="editRoutine" data-day="'+d+'">'+fullDay[d]+' 루틴</button>').join('')+'</div>'+state.exercises.map(e=>'<div class="listline"><div><b>'+esc(e.name)+'</b><div class="muted">'+Object.keys(e.groups).join(' · ')+' / 증감 단위 '+fmt(e.step||0)+'kg</div></div><button class="small" data-act="editExercise" data-id="'+esc(e.id)+'">수정</button></div>').join('')+'</section>'+
  '<section class="panel"><h2>데이터 백업</h2><div class="grid2"><button data-act="backup">JSON 다운로드</button><button data-act="import">JSON 불러오기</button></div><p class="muted">백업에는 개인 운동 데이터가 포함됩니다. 공개 GitHub 저장소에 올리지 마세요.</p></section>'+
  '<section class="panel"><h2>Supabase 동기화</h2><p class="muted">계정별 데이터는 Supabase의 RLS 정책으로 보호합니다. DB 비밀번호나 service_role 키는 입력하지 않습니다.</p><form id="cloudForm" class="formStack"><div><label>Project URL</label><input name="url" type="url" value="'+esc(c.config?.url||'')+'" placeholder="https://...supabase.co" required></div><div><label>Publishable key (또는 anon key)</label><input name="key" value="'+esc(c.config?.key||'')+'" autocomplete="off" required></div><button type="submit">연결 설정 저장</button></form>'+
- (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.1 · 규칙 기반 · AI API 미사용</p></section>';
+ (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.2 · 규칙 기반 · AI API 미사용</p></section>';
 }
 function render(){status();if(page==='today')showToday();else if(page==='history')showHistory();else if(page==='trends')showTrends();else if(page==='body')showBody();else showSettings();document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.nav===page))}
 function exerciseEditor(id,group){
  let e=state.exercises.find(x=>x.id===id),day=state.draft?.day||state.settings.day,gs=e?.groups||{};
- dialog('<h2>'+(e?'종목 수정':'새 운동 종목')+'</h2><form id="exerciseForm" class="formStack"><input type="hidden" name="id" value="'+esc(e?.id||'')+'"><div><label>종목 이름</label><input name="name" value="'+esc(e?.name||'')+'" required></div><div class="grid2"><div><label>기본 시작 중량(kg)</label><input name="weight" type="number" step="any" min="0" value="'+(e?.weight??0)+'" required></div><div><label>최소 증감 단위(kg)</label><input name="step" type="number" step="any" min=".1" value="'+(e?.step??5)+'" required></div></div><div class="grid2"><div><label>반복 하한(선택)</label><input name="min" type="number" min="1" value="'+(e?.min??'')+'"></div><div><label>반복 상단(선택)</label><input name="max" type="number" min="1" value="'+(e?.max??'')+'"></div></div><div><label>증량 기준 반복수(선택)</label><input name="increaseAt" type="number" min="1" value="'+(e?.increaseAt??'')+'"></div>'+DAYS.map(d=>'<div><label>'+fullDay[d]+'에서 사용하는 부위</label><select name="group_'+d+'"><option value="">미사용</option>'+state.groups[d].map(g=>'<option '+((gs[d]??(d===day?group:null))===g[0]?'selected':'')+' value="'+esc(g[0])+'">'+esc(g[0])+'</option>').join('')+'</select></div>').join('')+'<div class="row"><button type="button" data-act="close" class="grow">취소</button><button class="primary grow">저장</button></div></form>')
+ const days=[day,...DAYS.filter(d=>d!==day)];
+ const hidden=e&&isExerciseHidden(state,day,e.id);
+ dialog('<h2>'+(e?'종목 수정':'새 운동 종목')+'</h2><form id="exerciseForm" class="formStack" novalidate><input type="hidden" name="exerciseId" value="'+esc(e?.id||'')+'"><div><label>종목 이름 <span class="required">*</span></label><input name="name" value="'+esc(e?.name||'')+'" required></div><div class="grid2"><div><label>시작 중량(kg) <span class="required">*</span></label><input name="weight" type="number" inputmode="decimal" step="any" min="0" value="'+(e?.weight??0)+'" required></div><div><label>중량 증감 단위(kg) <span class="required">*</span></label><input name="step" type="number" inputmode="decimal" step="any" min="0.001" value="'+(e?.step??5)+'" required></div></div><div class="grid2"><div><label>반복 하한(선택)</label><input name="min" type="number" inputmode="numeric" min="1" value="'+(e?.min??'')+'"></div><div><label>반복 상단(선택)</label><input name="max" type="number" inputmode="numeric" min="1" value="'+(e?.max??'')+'"></div></div><div><label>증량 기준 반복수(선택)</label><input name="increaseAt" type="number" inputmode="numeric" min="1" value="'+(e?.increaseAt??'')+'"></div><div class="muted">최소 한 운동일에서 사용하는 부위를 선택하세요. 미사용은 해당 루틴에 표시하지 않는다는 뜻입니다.</div>'+days.map(d=>'<div><label>'+DAY_TITLES[d]+' 루틴 내 분류'+(d===day?' · 현재 운동일':'')+'</label><select name="group_'+d+'"><option value="">미사용</option>'+state.groups[d].map(g=>'<option '+((gs[d]??(!e&&d===day?group:null))===g[0]?'selected':'')+' value="'+esc(g[0])+'">'+esc(g[0])+'</option>').join('')+'</select></div>').join('')+'<div id="exerciseError" class="form-error" role="alert" hidden></div><div class="row"><button type="button" data-act="close" class="grow">취소</button><button id="exerciseSubmit" type="submit" class="primary grow">저장</button></div>'+(e&&e.groups[day]&&page==='today'?'<button type="button" class="wide '+(hidden?'':'danger')+'" data-act="'+(hidden?'restoreExercise':'hideExercise')+'" data-id="'+esc(e.id)+'">'+(hidden?'이 루틴에 복원':'이 루틴에서 제거')+'</button><div class="muted">기존 수행 이력과 PREV·PR은 그대로 보존됩니다.</div>':'')+'</form>')
 }
+function hiddenEditor(group){
+ const day=state.draft?.day||state.settings.day,items=hiddenExercises(state,day,group);
+ dialog('<h2>'+esc(group)+' · 숨긴 종목</h2><p class="muted">복원해도 이전 기록이 유지됩니다.</p>'+items.map(e=>'<div class="listline"><b>'+esc(e.name)+'</b><button class="small" data-act="restoreExercise" data-id="'+esc(e.id)+'">복원</button></div>').join('')+(items.length?'':'<p>숨긴 종목이 없습니다.</p>'));
+}
+function positionEditor(id){
+ const day=state.draft?.day||state.settings.day,e=state.exercises.find(x=>x.id===id);if(!e)return;
+ const all=currentExercises(state,day).filter(x=>x.groups[day]===e.groups[day]),i=all.findIndex(x=>x.id===id);
+ dialog('<h2>'+esc(e.name)+' · 표시 순서</h2><p class="muted">패널 표시 순서만 변경됩니다. 수행 기록 순서에는 영향이 없습니다.</p><div class="grid2"><button type="button" data-act="movePanel" data-id="'+esc(id)+'" data-target="'+esc(all[i-1]?.id||'')+'" '+(i<=0?'disabled':'')+'>↑ 위로</button><button type="button" data-act="movePanel" data-id="'+esc(id)+'" data-target="'+esc(all[i+1]?.id||'')+'" '+(i===all.length-1?'disabled':'')+'>↓ 아래로</button></div><p class="muted">'+(i+1)+' / '+all.length+'</p>');
+}
+async function movePanel(id,targetId){
+ const day=state.draft?.day||state.settings.day;if(!targetId||id===targetId)return;
+ await saveConfig(next=>reorderExercise(next,day,id,targetId));
+ // Only reorder existing nodes so unsubmitted reps and weights remain in the inputs.
+ const card=el('.exercise[data-ex="'+CSS.escape(id)+'"]');
+ if(card?.parentElement){const grid=card.parentElement,group=grid.dataset.groupGrid;
+  for(const e of currentExercises(state,day).filter(x=>x.groups[day]===group)){const child=el('.exercise[data-ex="'+CSS.escape(e.id)+'"]',grid);if(child)grid.appendChild(child)}
+ }
+ toast('표시 순서 저장 완료');
+}
+function exerciseError(msg){const b=el('#exerciseError',dlg);if(b){b.textContent=msg;b.hidden=false}notice(msg,'error')}
 function trendIntervals(points){
  const data=points.map(r=>({r,stats:intervalStats(r.sets.filter(t=>t.gapType==='same').map(t=>t.gapSeconds))})).filter(x=>x.stats.count);
  if(!data.length)return '<p class="muted">기록 간격 추세: 시간 기록이 쌓이면 표시됩니다.</p>';
@@ -139,10 +174,10 @@ async function connectCloud(){
  render();toast('클라우드 연결 완료');
 }
 document.addEventListener('click',async e=>{
- let btn=e.target.closest('button');if(!btn)return;let a=btn.dataset.act;if(btn.dataset.nav){nav(btn.dataset.nav);return}if(btn.dataset.history){historyTab=btn.dataset.history;render();return}if(!a)return;e.preventDefault();
+ let btn=e.target.closest('button');if(!btn)return;if(Date.now()<suppressClickUntil){e.preventDefault();return;}let a=btn.dataset.act;if(btn.dataset.nav){nav(btn.dataset.nav);return}if(btn.dataset.history){historyTab=btn.dataset.history;render();return}if(!a)return;e.preventDefault();
  try{
  let id=btn.dataset.id,d=state.draft;
- if(committing)return;
+ if(committing||configSaving)return;
  if(a==='close'){close();return}
  if(a==='addSet'){
   let w=el('#w-'+CSS.escape(id)),r=el('#r-'+CSS.escape(id)),weight=Number(w.value),reps=Number(r.value);
@@ -150,10 +185,18 @@ document.addEventListener('click',async e=>{
   if(!d)state.draft=d=makeDraft(state);addRecordedSet(d,id,weight,reps);btn.disabled=true;try{await persist(false)}catch(err){btn.disabled=false;throw err}render();el('#r-'+CSS.escape(id))?.focus();toast('세트 임시 저장 완료');return
  }
  if(a==='weightStep'){let w=el('#w-'+CSS.escape(id)),ex=state.exercises.find(x=>x.id===id);w.value=Math.max(0,Number((Number(w.value)+Number(btn.dataset.dir)*ex.step).toFixed(3)));if(d){d.weights[id]=Number(w.value);await persist(false)}return}
- if(a==='editSet'){let s=d.sets.find(x=>x.id===id);dialog('<h2>세트 수정</h2><form id="setForm" class="formStack"><input type="hidden" name="id" value="'+esc(id)+'"><div><label>중량</label><input name="weight" type="number" min="0" step="any" value="'+s.weight+'" required></div><div><label>반복수</label><input name="reps" type="number" min="0" max="999" step="1" value="'+s.reps+'" required></div><button type="submit" class="primary">수정 저장</button><button type="button" class="danger" data-act="deleteSet" data-id="'+esc(id)+'">세트 삭제</button><button type="button" data-act="close">취소</button></form>');return}
+ if(a==='editSet'){let s=d.sets.find(x=>x.id===id);dialog('<h2>세트 수정</h2><form id="setForm" class="formStack"><input type="hidden" name="setId" value="'+esc(id)+'"><div><label>중량</label><input name="weight" type="number" min="0" step="any" value="'+s.weight+'" required></div><div><label>반복수</label><input name="reps" type="number" min="0" max="999" step="1" value="'+s.reps+'" required></div><button type="submit" class="primary">수정 저장</button><button type="button" class="danger" data-act="deleteSet" data-id="'+esc(id)+'">세트 삭제</button><button type="button" data-act="close">취소</button></form>');return}
  if(a==='deleteSet'){if(confirm('이 세트를 삭제할까요?')){d.sets=d.sets.filter(s=>s.id!==id);await persist(false);close();render()}return}
  if(a==='chooseDay'){if(d?.sets.length){toast('진행 중인 운동을 확정하거나 폐기하세요.');return}dialog('<h2>운동 선택</h2><form id="dayForm" class="formStack"><label>운동 날짜</label><input type="date" name="date" value="'+(d?.date||dateNow())+'" required><label>사이클</label><input type="number" name="cycle" min="1" value="'+(d?.cycle||state.settings.cycle)+'" required><label>부위</label><select name="day">'+DAYS.map(x=>'<option value="'+x+'" '+((d?.day||state.settings.day)===x?'selected':'')+'>'+fullDay[x]+'</option>').join('')+'</select><button class="primary">선택</button><button type="button" data-act="close">취소</button></form>');return}
  if(a==='addExercise'||a==='editExercise'){exerciseEditor(id,btn.dataset.group);return}
+ if(a==='showHidden'){hiddenEditor(btn.dataset.group);return}
+ if(a==='panelPosition'){positionEditor(id);return}
+ if(a==='movePanel'){await movePanel(id,btn.dataset.target);positionEditor(id);return}
+ if(a==='hideExercise'||a==='restoreExercise'){
+  const day=d?.day||state.settings.day,hide=a==='hideExercise';
+  if(hide&&!confirm('이 루틴에서 종목을 제거할까요? 기존 운동 기록은 그대로 남습니다.'))return;
+  await saveConfig(next=>setExerciseHidden(next,day,id,hide));close();render();toast(hide?'종목 제거 완료 · 기존 기록 보존':'종목 복원 완료');return;
+ }
  if(a==='editOrder'){dialog('<h2>실제 종목 수행 순서</h2><p class="muted">종목 순서는 세트 입력 순서로 자동 계산됩니다. 실제 수행과 입력 순서가 다를 때만 수정하세요. 동일 숫자는 입력하지 마세요.</p><form id="orderForm" class="formStack">'+summarize(state,d).map(r=>'<div class="row"><label class="grow">'+esc(r.name)+'</label><input style="width:90px" name="'+esc(r.exerciseId)+'" type="number" min="1" max="99" value="'+r.order+'" required></div>').join('')+'<button class="primary">저장</button><button type="button" data-act="close">취소</button></form>');return}
  if(a==='note'){dialog('<h2>운동 메모</h2><p class="muted">수면, 통증, 자세 변화, 휴식 시간 등을 필요할 때 기록하세요.</p><form id="noteForm"><textarea name="note" rows="4">'+esc(d.note)+'</textarea><button class="primary wide">저장</button></form>');return}
  if(a==='discard'){if(!d)return;if(confirm('이 임시 운동을 폐기할까요? 확정 기록과 PREV/PR은 변경되지 않습니다.')){discardDraft(state);await persist(false);close();render();toast('임시 운동 폐기 완료')}return}
@@ -179,14 +222,25 @@ document.addEventListener('click',async e=>{
  }catch(err){toast(err.message)}
 });
 document.addEventListener('submit',async e=>{
- e.preventDefault();let f=e.target,fd=new FormData(f),v=k=>fd.get(k),n=k=>Number(v(k)),d=state.draft;
+ e.preventDefault();if(committing||configSaving)return;let f=e.target,formId=f.getAttribute('id'),fd=new FormData(f),v=k=>fd.get(k),n=k=>Number(v(k)),d=state.draft;
  try{
- if(f.id==='exerciseForm'){let id=v('id')||uid(),groups=Object.fromEntries(DAYS.filter(day=>v('group_'+day)).map(day=>[day,v('group_'+day)]));if(!Object.keys(groups).length)throw Error('최소 하나의 부위를 지정하세요.');if(v('min')&&v('max')&&n('min')>n('max'))throw Error('반복수 범위를 확인하세요.');let old=state.exercises.find(x=>x.id===id),oldWeight=old?.weight,ex={id,name:v('name').trim(),weight:n('weight'),step:n('step'),min:v('min')?n('min'):null,max:v('max')?n('max'):null,increaseAt:v('increaseAt')?n('increaseAt'):null,groups};if(old){Object.assign(old,ex)}else state.exercises.push(ex);for(let day of Object.keys(groups))if(!old||n('weight')!==oldWeight||state.starts[contextKey(id,day)]==null)state.starts[contextKey(id,day)]=n('weight');await persist();close();render()}
- if(f.id==='setForm'){let s=d.sets.find(x=>x.id===v('id'));s.weight=n('weight');s.reps=n('reps');await persist(false);close();render()}
- if(f.id==='dayForm'){state.draft=makeDraft(state,v('day'),v('date'));state.draft.cycle=n('cycle');await persist(false);close();render()}
- if(f.id==='orderForm'){let vals=[...fd.values()].map(Number);if(new Set(vals).size!==vals.length)throw Error('순서 숫자가 중복됩니다.');d.orderOverrides=Object.fromEntries([...fd.entries()].map(([k,val])=>[k,Number(val)]));await persist(false);close();render()}
- if(f.id==='noteForm'){d.note=v('note');await persist(false);close();render()}
- if(f.id==='settleForm'){
+ if(!['exerciseForm','setForm','dayForm','orderForm','noteForm','settleForm','bodyForm','ruleForm','routineForm','cloudForm','loginForm'].includes(formId))throw Error('저장할 화면을 확인하지 못했습니다. 창을 닫고 다시 열어 주세요.');
+ if(formId==='exerciseForm'){
+  const btn=f.querySelector('[type=submit]'),errBox=el('#exerciseError',dlg);
+  if(errBox)errBox.hidden=true;notice('저장 중…','progress');if(btn){btn.disabled=true;btn.textContent='저장 중…'}
+  try{
+   // FormData with explicit checks handles locale/number errors rather than silent native form rejection.
+   const input={id:v('exerciseId'),name:v('name'),weight:v('weight'),step:v('step'),min:v('min'),max:v('max'),increaseAt:v('increaseAt'),groups:Object.fromEntries(DAYS.map(day=>[day,v('group_'+day)]))};
+   for(const k of ['weight','step','min','max','increaseAt'])if(f.elements?.[k]?.validity?.badInput)throw Error('숫자 형식을 확인해 주세요: '+({weight:'시작 중량',step:'증감 단위',min:'반복 하한',max:'반복 상단',increaseAt:'증량 기준'}[k]));
+   await saveConfig(next=>updateExercise(next,input));
+  }catch(err){exerciseError(err.message);if(btn){btn.disabled=false;btn.textContent='저장'}return}
+  close();render();toast('종목 저장 완료');return;
+ }
+ if(formId==='setForm'){let s=d.sets.find(x=>x.id===v('setId'));s.weight=n('weight');s.reps=n('reps');await persist(false);close();render();toast('세트 수정 완료')}
+ if(formId==='dayForm'){state.draft=makeDraft(state,v('day'),v('date'));state.draft.cycle=n('cycle');await persist(false);close();render();toast('운동 선택 완료')}
+ if(formId==='orderForm'){let vals=[...fd.values()].map(Number);if(new Set(vals).size!==vals.length)throw Error('순서 숫자가 중복됩니다.');d.orderOverrides=Object.fromEntries([...fd.entries()].map(([k,val])=>[k,Number(val)]));await persist(false);close();render();toast('실제 순서 수정 완료')}
+ if(formId==='noteForm'){d.note=v('note');await persist(false);close();render();toast('메모 저장 완료')}
+ if(formId==='settleForm'){
   if(committing)return;if(!d||!previewRef.value||previewRef.signature!==signature())throw Error('데이터가 변경되었습니다. 수정하기를 누른 뒤 다시 결산하세요.');
   committing=true;const submit=f.querySelector('[type=submit]');submit.disabled=true;
   const old=state,oldDirty=meta.dirty;let s;
@@ -194,13 +248,66 @@ document.addEventListener('submit',async e=>{
   catch(err){state=old;meta.dirty=oldDirty;clearTimeout(syncTimer);submit.disabled=false;throw err}finally{committing=false}
   close();historyTab='sessions';nav('history');showSession(s);toast('기록 확정 · PREV·PR 갱신')
  }
- if(f.id==='bodyForm'){let date=v('date'),b=state.body.find(x=>x.date===date)||{date};if(!state.body.includes(b))state.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note');await persist();render();toast('일지 저장 완료')}
- if(f.id==='ruleForm'){state.settings.rules={successes:n('successes'),downGap:n('downGap'),compareOrder:fd.has('compareOrder')};await persist();render();toast('규칙 저장')}
- if(f.id==='routineForm'){let day=v('day');state.groups[day]=state.groups[day].map((g,i)=>{let a=n('g'+i+'_1'),b=n('g'+i+'_2');if(a>b)throw Error('반복수 범위를 확인하세요.');return[g[0],n('g'+i+'_0'),a,b]});await persist();close();render();toast('루틴 저장')}
- if(f.id==='cloudForm'){let c=cloud.info().config;await cloud.configure(v('url'),v('key'));if(c?.url!==v('url').trim().replace(/\/$/,'')||c?.key!==v('key').trim()){meta={linked:false,dirty:false,revision:null,account:null};await persist(false)}render();toast('연결 설정 저장')}
- if(f.id==='loginForm'){await cloud.signIn(v('email'),v('password'));meta={linked:false,dirty:false,revision:null,account:cloud.info().session.user.id};await persist(false);render();await connectCloud()}
+ if(formId==='bodyForm'){let date=v('date'),b=state.body.find(x=>x.date===date)||{date};if(!state.body.includes(b))state.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note');await persist();render();toast('일지 저장 완료')}
+ if(formId==='ruleForm'){state.settings.rules={successes:n('successes'),downGap:n('downGap'),compareOrder:fd.has('compareOrder')};await persist();render();toast('규칙 저장')}
+ if(formId==='routineForm'){let day=v('day');state.groups[day]=state.groups[day].map((g,i)=>{let a=n('g'+i+'_1'),b=n('g'+i+'_2');if(a>b)throw Error('반복수 범위를 확인하세요.');return[g[0],n('g'+i+'_0'),a,b]});await persist();close();render();toast('루틴 저장')}
+ if(formId==='cloudForm'){let c=cloud.info().config;await cloud.configure(v('url'),v('key'));if(c?.url!==v('url').trim().replace(/\/$/,'')||c?.key!==v('key').trim()){meta={linked:false,dirty:false,revision:null,account:null};await persist(false)}render();toast('연결 설정 저장')}
+ if(formId==='loginForm'){await cloud.signIn(v('email'),v('password'));meta={linked:false,dirty:false,revision:null,account:cloud.info().session.user.id};await persist(false);render();await connectCloud()}
  }catch(err){toast(err.message)}
 });
+// Touch: wait for a held header/card without blocking ordinary scrolling.
+// Mouse: the same hold gesture; quick taps on the title open the editor.
+let panelDrag=null;
+function dragStart(target,x,y,pointer){
+ if(page!=='today'||dlg.open||configSaving||committing)return;
+ const card=target.closest('.exercise');if(!card)return;
+ if(target.closest('input,select,textarea,label')||(target.closest('button')&&!target.closest('.exercise-name,.drag-handle')))return;
+ if(target.closest('.sets,.entry'))return;
+ if(panelDrag)dragEnd(false);
+ const drag={card,grid:card.parentElement,id:card.dataset.ex,x,y,originX:x,originY:y,pointer,active:false,target:null,timer:null,raf:null};
+ panelDrag=drag;drag.timer=setTimeout(()=>{
+  if(panelDrag!==drag||!card.isConnected)return;
+  drag.active=true;card.classList.add('drag-source');document.body.classList.add('panel-dragging');
+  const frame=()=>{
+   if(panelDrag!==drag||!drag.active)return;
+   const edge=85;let delta=drag.y<edge?-9:drag.y>window.innerHeight-edge?9:0;
+   if(delta){window.scrollBy(0,delta);dragTarget(drag.x,drag.y)}
+   drag.raf=requestAnimationFrame(frame);
+  };drag.raf=requestAnimationFrame(frame);
+ },420);
+}
+function dragTarget(x,y){
+ if(!panelDrag?.active)return;
+ const d=panelDrag,c=document.elementFromPoint(x,y)?.closest('.exercise');
+ const target=c&&c!==d.card&&c.parentElement===d.grid?c:null;
+ if(d.target!==target){d.target?.classList.remove('drag-target');d.target=target;target?.classList.add('drag-target')}
+}
+function dragMove(x,y,e){
+ const d=panelDrag;if(!d)return;d.x=x;d.y=y;
+ if(!d.active){if(Math.hypot(x-d.originX,y-d.originY)>9)dragEnd(false);return}
+ if(e.cancelable)e.preventDefault();dragTarget(x,y);
+}
+function dragEnd(commit){
+ const d=panelDrag;if(!d)return;panelDrag=null;clearTimeout(d.timer);if(d.raf!=null)cancelAnimationFrame(d.raf);
+ d.card.classList.remove('drag-source');d.target?.classList.remove('drag-target');document.body.classList.remove('panel-dragging');
+ if(d.active){suppressClickUntil=Date.now()+450;if(commit&&d.target)movePanel(d.id,d.target.dataset.ex).catch(e=>toast(e.message))}
+}
+document.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch'&&e.button===0)dragStart(e.target,e.clientX,e.clientY,'mouse')});
+document.addEventListener('pointermove',e=>{if(panelDrag?.pointer==='mouse')dragMove(e.clientX,e.clientY,e)});
+document.addEventListener('pointerup',()=>{if(panelDrag?.pointer==='mouse')dragEnd(true)});
+document.addEventListener('pointercancel',()=>{if(panelDrag?.pointer==='mouse')dragEnd(false)});
+document.addEventListener('touchstart',e=>{if(e.touches.length!==1){dragEnd(false);return}const t=e.touches[0];dragStart(e.target,t.clientX,t.clientY,'touch')},{passive:true});
+document.addEventListener('touchmove',e=>{if(panelDrag?.pointer==='touch'){if(e.touches.length!==1){dragEnd(false);return}const t=e.touches[0];dragMove(t.clientX,t.clientY,e)}},{passive:false});
+document.addEventListener('touchend',()=>{if(panelDrag?.pointer==='touch')dragEnd(true)});
+document.addEventListener('touchcancel',()=>{if(panelDrag?.pointer==='touch')dragEnd(false)});
+document.addEventListener('contextmenu',e=>{if(panelDrag?.active||e.target.closest('.exercise-header'))e.preventDefault()});
+window.addEventListener('blur',()=>dragEnd(false));
+document.addEventListener('invalid',e=>{
+ if(!dlg.open||!dlg.contains?.(e.target))return;
+ const item=e.target,name=item.labels?.[0]?.textContent||item.previousElementSibling?.textContent||item.name||'입력값';
+ notice(name+' : '+(item.validationMessage||'입력값을 확인하세요.'),'error');
+},true);
+document.addEventListener('cancel',e=>{if(e.target===dlg){e.preventDefault();close()}},true);
 document.addEventListener('change',async e=>{let t=e.target;if(t.id==='period')period=t.value;if(t.id==='trendSelect'){trendId=t.value;render()}if(t.dataset.weight&&state.draft&&t.value!==''&&Number(t.value)>=0){state.draft.weights[t.dataset.weight]=Number(t.value);await persist(false)}if(t.name==='date'&&t.form?.id==='bodyForm'){let b=state.body.find(x=>x.date===t.value)||{};for(let k of ['weight','fatPct','muscle','fatMass','note'])t.form.elements[k].value=b[k]??'';t.form.elements.running.checked=bodyRunning(b);el('#autoActivity').textContent=activityLabel(state,t.value)}});
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id?.startsWith('r-')){e.preventDefault();let id=e.target.id.slice(2);el('button[data-act="addSet"][data-id="'+CSS.escape(id)+'"]')?.click()}});
 render();if(meta.linked)syncCloud(false);

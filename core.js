@@ -16,7 +16,60 @@ export function emptyState(){
 export function contextKey(id,day){return id+'@'+day}
 export function startWeight(state,ex,day){return state.starts[contextKey(ex.id,day)]??ex.weight??0}
 export function target(state,ex,day){let g=(state.groups[day]||[]).find(x=>x[0]===ex.groups[day]);return {min:ex.min??g?.[2]??8,max:ex.max??g?.[3]??12}}
-export function currentExercises(state,day){return state.exercises.filter(e=>e.groups[day]!=null)}
+// Display preferences never change the logged order or delete exercise history.
+export function isExerciseHidden(state,day,id){return Boolean(state.settings.hiddenExercises?.[day]?.includes(id))}
+export function currentExercises(state,day){
+ const order=state.settings.panelOrder?.[day]||[];
+ const rank=new Map(order.map((id,index)=>[id,index]));
+ return state.exercises.filter(e=>e.groups[day]!=null&&!isExerciseHidden(state,day,e.id))
+ .sort((a,b)=>(rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity));
+}
+export function hiddenExercises(state,day,group){
+ return state.exercises.filter(e=>e.groups[day]!=null&&(group==null||e.groups[day]===group)&&isExerciseHidden(state,day,e.id));
+}
+export function setExerciseHidden(state,day,id,hidden){
+ const e=state.exercises.find(e=>e.id===id);
+ if(!e||e.groups[day]==null)throw Error('이 루틴에서 사용 중인 종목이 아닙니다.');
+ if(hidden&&state.draft?.day===day&&state.draft.sets.some(t=>t.exerciseId===id))throw Error('오늘 기록한 세트가 있어 제거할 수 없습니다. 운동을 확정하거나 해당 세트를 먼저 삭제하세요.');
+ state.settings.hiddenExercises??={};const ids=new Set(state.settings.hiddenExercises[day]||[]);
+ if(hidden)ids.add(id);else ids.delete(id);
+ state.settings.hiddenExercises[day]=[...ids];
+}
+export function reorderExercise(state,day,id,targetId){
+ if(id===targetId)return false;
+ const all=currentExercises(state,day),from=all.find(e=>e.id===id),to=all.find(e=>e.id===targetId);
+ if(!from||!to||from.groups[day]!==to.groups[day])throw Error('같은 부위의 종목끼리만 순서를 바꿀 수 있습니다.');
+ const group=all.filter(e=>e.groups[day]===from.groups[day]).map(e=>e.id);
+ const at=group.indexOf(targetId);group.splice(group.indexOf(id),1);group.splice(at,0,id);
+ // Replace only this group's slots. Keep other groups and exercise definitions unchanged.
+ let j=0;const next=all.map(e=>e.groups[day]===from.groups[day]?group[j++]:e.id);
+ state.settings.panelOrder??={};state.settings.panelOrder[day]=next;
+ return true;
+}
+export function updateExercise(state,input){
+ const name=String(input.name||'').trim();
+ if(!name)throw Error('종목 이름을 입력하세요.');
+ const number=(value,label,min,integer=false)=>{
+  if(value==null||String(value).trim()==='')throw Error(label+'을(를) 입력하세요.');
+  const x=Number(value);if(!Number.isFinite(x)||x<min||(integer&&!Number.isInteger(x)))throw Error(label+'은(는) '+min+' 이상'+(integer?'의 정수':'의 숫자')+'로 입력하세요.');
+  return x;
+ };
+ const optional=(v,label)=>v==null||String(v).trim()===''?null:number(v,label,1,true);
+ const weight=number(input.weight,'시작 중량',0),step=number(input.step,'중량 증가 단위',0.001);
+ const min=optional(input.min,'반복 하한'),max=optional(input.max,'반복 상단'),increaseAt=optional(input.increaseAt,'증량 기준 반복수');
+ if(min!=null&&max!=null&&min>max)throw Error('반복 하한은 반복 상단보다 클 수 없습니다.');
+ const groups=Object.fromEntries(DAYS.filter(day=>input.groups?.[day]).map(day=>[day,input.groups[day]]));
+ if(!Object.keys(groups).length)throw Error('사용할 운동일을 하나 이상 선택하세요. (모두 미사용이면 저장할 수 없습니다.)');
+ for(const [day,group] of Object.entries(groups))if(!state.groups[day]?.some(g=>g[0]===group))throw Error('운동일 분류를 다시 선택하세요.');
+ const old=input.id?state.exercises.find(x=>x.id===input.id):null;
+ if(input.id&&!old)throw Error('종목 정보를 찾을 수 없습니다. 다시 열어 주세요.');
+ if(old&&state.draft?.sets.some(t=>t.exerciseId===old.id)&&groups[state.draft.day]!==old.groups[state.draft.day])throw Error('오늘 이미 기록한 종목의 부위는 운동을 확정한 뒤 수정하세요.');
+ if(!old&&state.exercises.some(e=>e.name.trim().toLocaleLowerCase()===name.toLocaleLowerCase()))throw Error('같은 이름의 종목이 이미 있습니다. 기존 종목 설정에서 루틴을 변경하거나 숨긴 종목을 복원하세요.');
+ const id=old?.id||uid(),oldWeight=old?.weight,ex={id,name,weight,step,min,max,increaseAt,groups};
+ if(old)Object.assign(old,ex);else state.exercises.push(ex);
+ for(const day of Object.keys(groups))if(!old||weight!==oldWeight||state.starts[contextKey(id,day)]==null)state.starts[contextKey(id,day)]=weight;
+ return ex;
+}
 export function makeDraft(state,day=state.settings.day,date=dateNow()){return{id:uid(),date,day,cycle:state.settings.cycle,sets:[],orderOverrides:{},weights:{},note:''}}
 // Log actual completion-entry time, never manufacture timestamps for legacy sets.
 export function addRecordedSet(draft,exerciseId,weight,reps,recordedAt=new Date().toISOString()){
