@@ -21,7 +21,8 @@ select w.user_id,
        t->>'exerciseId' as exercise_id,
        (t->>'weight')::numeric as weight,
        (t->>'reps')::integer as reps,
-       n as set_sequence
+       n as set_sequence,
+       nullif(t->>'recordedAt','')::timestamptz as recorded_at
 from public.workout_state w
 cross join lateral jsonb_array_elements(w.state->'sessions') as s
 cross join lateral jsonb_array_elements(s->'sets') with ordinality as set_data(t,n);
