@@ -31,3 +31,13 @@ input:disabled{opacity:.58}
 .assist-options label{padding:3px 0}
 .exercise{scroll-margin-top:78px}
 html{overflow-anchor:none}
+
+
+/* Diary: reserve independent, aligned weight and action columns, even for long notes. */
+.listline.diary-row{display:grid;grid-template-columns:minmax(0,1fr) 5.5rem 3rem;column-gap:12px;align-items:center;justify-content:stretch}
+.diary-detail{min-width:0;overflow-wrap:anywhere;word-break:keep-all}
+.diary-date{white-space:nowrap;font-variant-numeric:tabular-nums}
+.diary-activity,.diary-meta{overflow-wrap:anywhere}
+.diary-weight{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.diary-edit{width:100%;white-space:nowrap;padding-inline:6px}
+@media(max-width:380px){.listline.diary-row{grid-template-columns:minmax(0,1fr) 5rem 2.8rem;column-gap:8px}}
