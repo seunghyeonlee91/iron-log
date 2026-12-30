@@ -86,8 +86,9 @@ export function captureExercise(state,session,id){
  const t={min:ex.min??g?.[2]??8,max:ex.max??g?.[3]??12};
  return session.exerciseConfig[id]={name:ex.name,group:ex.groups[session.day]||'',assists:assistGroups(state,ex,session.day),target:t,step:ex.step,increaseAt:ex.increaseAt??t.max,startWeight:startWeight(state,ex,session.day)};
 }
+export const isValidLocker=value=>typeof value==='string'&&value.length>=1&&value.length<=24&&!/[^0-9]/.test(value);
 export function setLocker(draft,value){
- value=String(value??'').trim();if(!value||value.length>24)throw Error('락커번호를 1~24자로 입력하세요. 락커 미사용이면 미사용이라고 입력하세요.');
+ if(!isValidLocker(value))throw Error('락커번호는 숫자만 입력하세요. (1~24자리)');
  draft.locker=value;return draft;
 }
 // Log actual completion-entry time, never manufacture timestamps for legacy sets.
@@ -149,6 +150,33 @@ export function mergeRemoteState(remote,localDraft=null){
  return s;
 }
 export function discardDraft(state){state.draft=null}
+// Auto-fill only a missing or previously calculated value; manually entered measurements win.
+export function bodyAutoFill(input,changed,derived=null){
+ const values={...input};
+ const nonempty=v=>v!=null&&String(v).trim()!=='';
+ const valid=v=>nonempty(v)&&Number.isFinite(Number(v));
+ if(changed===derived)return {values,derived:null}; // editing a calculated value makes it manual
+ if(['fatPct','fatMass'].includes(changed)&&!nonempty(values[changed])){
+  if(derived)values[derived]='';
+  return {values,derived:null};
+ }
+ const w=Number(values.weight);
+ if(!valid(values.weight)||w<=0){
+  if(derived)values[derived]='';
+  return {values,derived:null};
+ }
+ const from=derived==='fatPct'?'fatMass':derived==='fatMass'?'fatPct':
+  !nonempty(values.fatPct)&&nonempty(values.fatMass)?'fatMass':
+  !nonempty(values.fatMass)&&nonempty(values.fatPct)?'fatPct':null;
+ if(!from)return {values,derived:null};
+ const to=from==='fatMass'?'fatPct':'fatMass',x=Number(values[from]),max=from==='fatMass'?w:100;
+ if(!valid(values[from])||x<0||x>max){
+  if(derived)values[to]='';
+  return {values,derived:null};
+ }
+ values[to]=(from==='fatMass'?x/w*100:x/100*w).toFixed(1);
+ return {values,derived:to};
+}
 export function bodyRunning(body){return body?.runningEdited?!!body.running:!!body?.running||String(body?.activity||'').includes('런')}
 export function activityLabel(state,date){
  const body=state.body.find(x=>x.date===date)||{};
