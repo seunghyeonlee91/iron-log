@@ -19,3 +19,15 @@ dialog{padding:0;max-height:88dvh}
 .panel-dragging{user-select:none;-webkit-user-select:none;cursor:grabbing}
 .restore-hidden{margin-top:5px}
 .settle-actions{bottom:0;padding-bottom:4px}
+/* v1.3 — local locker entry and persistent, per-card group progress */
+.locker-form{align-items:end;gap:10px}
+.locker-form button{min-height:44px;white-space:nowrap}
+.locker-ok{margin-top:8px;color:var(--accent)}
+.group-progress{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.3}
+.group-progress b{color:var(--accent);font-weight:750}
+input:disabled{opacity:.58}
+.assist-options{margin-top:6px;color:var(--muted);font-size:12px}
+.assist-options summary{cursor:pointer;padding:5px 0}
+.assist-options label{padding:3px 0}
+.exercise{scroll-margin-top:78px}
+html{overflow-anchor:none}
