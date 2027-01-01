@@ -124,6 +124,31 @@ export function timingAnalysis(session){
  const span=first!=null&&last!=null&&last>=first? (last-first)/1000:null;
  return {rows,same:intervalStats(same.map(r=>r.gap)),transition:intervalStats(transition.map(r=>r.gap)),byExercise,span,timed:rows.filter(r=>r.recordedAt).length};
 }
+// Display-only alternating-set detection. Do not infer actual rest or change comparison rules.
+// Two full A/B pairs in recorded order are required; isolated returns are not supersets.
+export function alternatingBlocks(session){
+ const sets=session?.sets||[],out=[];
+ for(let i=0;i+3<sets.length;){
+  const a=sets[i]?.exerciseId,b=sets[i+1]?.exerciseId;
+  if(!a||!b||a===b){i++;continue}
+  let j=i;
+  while(j<sets.length&&sets[j].exerciseId===((j-i)%2?b:a)){
+   const time=stamp(sets[j].recordedAt),prior=j>i?stamp(sets[j-1].recordedAt):null;
+   if(time==null||(j>i&&(prior==null||time<prior)))break;
+   j++;
+  }
+  const pairs=Math.floor((j-i)/2);
+  if(pairs<2){i++;continue}
+  const end=i+pairs*2,key=(i+1)+'-'+end;
+  out.push({key,start:i+1,end,exerciseIds:[a,b],pairs});
+  i=end;
+ }
+ return out;
+}
+export function supersetLabels(session,confirmed=session?.supersetConfirmed||[]){
+ const keys=new Set(Array.isArray(confirmed)?confirmed:[]);
+ return alternatingBlocks(session).map(block=>({...block,confirmed:keys.has(block.key)}));
+}
 export function intervalFeedback(previous,record){
  const comparisons=[];
  for(let i=1;i<record.sets.length;i++){
@@ -186,6 +211,58 @@ export function activityLabel(state,date){
  if(bodyRunning(body)&&!label.includes('런'))label=label&&label!=='휴'?label+' · 런':'런';
  return label||'미기록';
 }
+// Diary calendar: dates are local day keys; UTC arithmetic prevents DST/week boundary errors.
+export const WEEKDAYS=['일','월','화','수','목','금','토'];
+function dayMs(key){
+ if(typeof key!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(key))return null;
+ const n=Date.parse(key+'T00:00:00Z');
+ return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===key?n:null;
+}
+export const validDayKey=key=>dayMs(key)!=null;
+export function weekdayLabel(key){const n=dayMs(key);return n==null?'':WEEKDAYS[new Date(n).getUTCDay()]}
+export function calendarCells(month){
+ const first=dayMs(month+'-01');if(first==null)return [];
+ const d=new Date(first),offset=d.getUTCDay(),last=new Date(first);last.setUTCMonth(last.getUTCMonth()+1);
+ const count=Math.round((last-first)/86400000),cells=Array(offset).fill(null);
+ for(let i=0;i<count;i++)cells.push(new Date(first+i*86400000).toISOString().slice(0,10));
+ while(cells.length%7)cells.push(null);
+ return cells;
+}
+export function shiftMonth(month,offset){
+ const first=dayMs(month+'-01');if(first==null)return dateNow().slice(0,7);
+ const d=new Date(first);d.setUTCMonth(d.getUTCMonth()+offset);return d.toISOString().slice(0,7);
+}
+function legacyDiaryDays(activity){
+ // Only recognized short activity codes, not Korean words in free-form notes.
+ const clean=String(activity||'').replace(/\([^)]*\)/g,'').trim();
+ return [...new Set(clean.split(/[\s·,;/+]+/).filter(v=>/^[가등어팔하](?:[상유하?])?(?:런|측|삼|이)*$/.test(v)).map(v=>v[0]))];
+}
+export function diaryWorkouts(state){
+ const result=new Map(),add=(date,day,source)=>{
+  if(!validDayKey(date)||!DAYS.includes(day))return;
+  if(!result.has(date))result.set(date,{days:[],sources:[]});
+  const entry=result.get(date);if(!entry.days.includes(day))entry.days.push(day);if(!entry.sources.includes(source))entry.sources.push(source);
+ };
+ for(const s of state.sessions||[])if(s.sets?.length)add(s.date,s.day,'확정');
+ for(const r of state.historyRefs||[])if(r.sets?.length)add(r.date,r.day,'과거 참조');
+ for(const b of state.body||[])if(!result.has(b.date))for(const d of legacyDiaryDays(b.activity))add(b.date,d,'기존 일지');
+ return result;
+}
+export function workoutFrequency(state,end=dateNow(),workouts=diaryWorkouts(state)){
+ const endMs=dayMs(end);
+ const dates=[...(state.sessions||[]),...(state.historyRefs||[])].filter(r=>r.sets?.length&&DAYS.includes(r.day)&&Number.isInteger(r.cycle)&&r.cycle>=1&&validDayKey(r.date)&&r.date<=end).map(r=>r.date).sort();
+ const inferred=dates[0]||null,custom=state.settings?.fiveSplitStart;
+ const start=validDayKey(custom)&&custom<=end?custom:inferred;
+ if(!start||endMs==null)return {start:null,end,days:0,elapsed:0,weekly:null,manual:false,byDay:Object.fromEntries(DAYS.map(day=>[day,{days:0,weekly:null}]))};
+ const elapsed=Math.round((endMs-dayMs(start))/86400000)+1;
+ const entries=[...workouts.entries()].filter(([date])=>date>=start&&date<=end);
+ const days=entries.length;
+ const byDay=Object.fromEntries(DAYS.map(day=>{
+  const n=entries.filter(([,entry])=>entry.days.includes(day)).length;
+  return [day,{days:n,weekly:n*7/elapsed}];
+ }));
+ return {start,end,days,elapsed,weekly:days*7/elapsed,manual:start===custom,byDay};
+}
 function historicalConfig(state,session,id){
  const snap=session.exerciseConfig?.[id];if(snap)return snap;
  const prev=session.records?.find(r=>r.exerciseId===id);
@@ -197,9 +274,16 @@ function historicalConfig(state,session,id){
  const group=prev?.group??ex?.groups?.[session.day]??'';
  return {name:prev?.name||ex?.name||id,group,assists:group==='숄더프레스'?['측면 어깨']:[],inferred:true,target:null};
 }
+// The lower-body plan counts exercise categories; fatigue counts anatomical overlaps.
+function muscleGroup(day,group){return day==='하'&&['레그프레스','레그익스텐션'].includes(group)?'대퇴사두':group}
+function fatigueConfig(day,config){
+ const group=muscleGroup(day,config.group);
+ const assists=[...(config.assists||[]),...(day==='하'&&config.group==='레그프레스'?['힙쓰러스트']:[])].map(g=>muscleGroup(day,g)).filter(g=>g!==group);
+ return {...config,fatigueGroup:group,fatigueAssists:[...new Set(assists)]};
+}
 export function summarize(state,session){
  const timed=timingAnalysis(session),ids=[...new Set(session.sets.map(s=>s.exerciseId))];
- const configs=new Map(ids.map(id=>[id,historicalConfig(state,session,id)]));
+ const configs=new Map(ids.map(id=>[id,fatigueConfig(session.day,historicalConfig(state,session,id))]));
  const chronological=session.captureVersion===3||timed.timed===session.sets.length&&timed.timed>0;
  return ids.map((id,i)=>{
   const config=configs.get(id),old=session.records?.find(r=>r.exerciseId===id),idx=session.sets.findIndex(s=>s.exerciseId===id);
@@ -207,11 +291,11 @@ export function summarize(state,session){
   const order=chronological?i+1:old?.order??null,preceding=chronological?idx:old?.preceding??null;
   const sets=timed.rows.filter(s=>s.exerciseId===id).map(s=>{
    const prior=chronological?session.sets.slice(0,s.sequence-1):null;
-   const direct=prior?prior.filter(x=>configs.get(x.exerciseId)?.group===config.group).length:null;
-   const indirect=prior?prior.filter(x=>{const c=configs.get(x.exerciseId);return c?.group!==config.group&&c?.assists?.includes(config.group)}).length:null;
+   const direct=prior?prior.filter(x=>configs.get(x.exerciseId)?.fatigueGroup===config.fatigueGroup).length:null;
+   const indirect=prior?prior.filter(x=>{const c=configs.get(x.exerciseId);return c?.fatigueGroup!==config.fatigueGroup&&c?.fatigueAssists?.includes(config.fatigueGroup)}).length:null;
    return {weight:Number(s.weight),reps:Number(s.reps),sequence:chronological?s.sequence:null,exerciseSequence:s.exerciseSequence,preceding:prior?.length??null,directPreceding:direct,indirectPreceding:indirect,...(s.recordedAt?{recordedAt:s.recordedAt}:{}),...(s.gap!=null?{gapSeconds:s.gap,gapType:s.type,previousExerciseId:s.previousExerciseId}:{}),...(s.resumed&&chronological?{resumed:true,resumeGap:s.resumeGap}:{})};
   });
-  return {exerciseId:id,name:config.name,group:config.group,assists:config.assists,configInferred:!!config.inferred,target:config.target,increaseAt:config.increaseAt??null,day:session.day,date:session.date,cycle:session.cycle,sessionId:session.id,order,preceding,directPreceding:sets[0]?.directPreceding??null,indirectPreceding:sets[0]?.indirectPreceding??null,sets};
+  return {exerciseId:id,name:config.name,group:config.group,assists:config.assists,fatigueGroup:config.fatigueGroup,fatigueAssists:config.fatigueAssists,configInferred:!!config.inferred,target:config.target,increaseAt:config.increaseAt??null,day:session.day,date:session.date,cycle:session.cycle,sessionId:session.id,order,preceding,directPreceding:sets[0]?.directPreceding??null,indirectPreceding:sets[0]?.indirectPreceding??null,sets};
  });
 }
 export function recordText(rec){
@@ -336,8 +420,11 @@ export function previewSettlement(state,session){
  const results=records.map(rec=>{
   const config=historicalConfig(state,session,rec.exerciseId),key=contextKey(rec.exerciseId,session.day);
   const own=history.filter(r=>r.exerciseId===rec.exerciseId&&r.day===session.day);
-  const comparableHistory=own.filter(r=>r.referenceKind!=='pr'),prev=comparableHistory.at(-1)||null,base=comparableHistory.find(r=>matchedPrefix(r,rec)>0)||null;
-  const p=compareRecords(prev,rec,rules),baseComparison=compareRecords(base,rec,rules),prs=prInfo(history,rec);
+  const comparableHistory=own.filter(r=>r.referenceKind!=='pr'),prev=comparableHistory.at(-1)||null;
+  const firstOfficial=comparableHistory.find(r=>r.cycle>=1&&validDayKey(r.date)&&matchedPrefix(r,rec)>0)||null;
+  // First official same-pattern session is its own baseline; adaptation still informs PREV/PR.
+  const base=firstOfficial||(rec.cycle>=1?rec:null);
+  const p=compareRecords(prev,rec,rules),baseComparison=firstOfficial?compareRecords(base,rec,rules):{status:'새 기준',confidence:'없음',count:0,delta:null,note:base?'정식 사이클 첫 동일 중량 기준':'적응기 · 정식 BASE 미등록'},prs=prInfo(history,rec);
   const first=rec.sets[0],t=config.target,oldDetail=session.result?.details?.find(r=>r.exerciseId===rec.exerciseId);
   let next=first.weight,advice='유지',streak=0;
   const threshold=config.increaseAt??t?.max;
@@ -376,6 +463,8 @@ export function commitSettlement(state,session,preview,overrides={}){
  for(const id of new Set(session.sets.map(t=>t.exerciseId)))if(session.captureVersion===3)captureExercise(state,session,id);
  const selected=overrides.verdict||preview.verdict,note=overrides.note??preview.notes.join('·'),date=session.date,day=session.day;
  const settled=structuredClone(session);delete settled.locker;delete settled.weights;
+ const confirmed=supersetLabels(session,overrides.supersets||[]).filter(b=>b.confirmed).map(b=>b.key);
+ if(confirmed.length)settled.supersetConfirmed=confirmed;else delete settled.supersetConfirmed;
  settled.records=preview.records;settled.result={analysisVersion:3,verdict:selected,note,planned:preview.planned,actual:preview.actual,counts:preview.counts,
   ...(selected!==preview.verdict?{manualVerdict:selected}:{}),...(note!==preview.notes.join('·')?{manualNote:note}:{}),
   details:preview.results.map(r=>({exerciseId:r.rec.exerciseId,name:r.rec.name,status:r.p.status,note:r.p.note,previous:r.prev?structuredClone(r.prev):null,previousPR:r.previousPR?structuredClone(r.previousPR):null,pr:r.pr,firstPR:r.firstPR,matchedPR:r.matchedPR,next:overrides.weights?.[r.key]??r.next,advice:r.advice}))};
@@ -409,6 +498,12 @@ export function sessionText(state,s,preview=null,overrides={}){
  const a=preview||sessionAnalysis(state,s),t=a.timing,recs=a.records;
  const verdict=overrides.verdict??a.verdict,note=overrides.note??(preview?a.notes.join('·'):a.note);
  const lines=[preview?'[미확정 결산 미리보기 — 정식 기록 아님]':'[운동 결산 기록]',s.date+' '+s.day+'('+DAY_TITLES[s.day]+') '+s.cycle+'사이클 · '+s.sets.length+'세트 · '+verdict+(note?' · '+note:''),'계획 '+(a.planned??'미기록')+'세트 / 수행 '+s.sets.length+'세트 · 종합 비교 신뢰도 '+a.confidence,'부위별: '+a.counts.map(c=>c.name+' '+c.actual+'/'+(c.planned??'?')).join(' / ')];
+ const blocks=supersetLabels(s,preview?(overrides.supersets||[]):s.supersetConfirmed);
+ for(const b of blocks){
+  const names=b.exerciseIds.map(id=>recs.find(r=>r.exerciseId===id)?.name||s.exerciseConfig?.[id]?.name||state.exercises.find(e=>e.id===id)?.name||id);
+  lines.push((b.confirmed?'슈퍼세트 확인':'교대 수행 감지 (슈퍼세트 미확인)')+': '+names.join(' ↔ ')+' · 전체 '+b.start+'~'+b.end+'세트 · '+b.pairs+'회 교대 (판정/PR/증량 규칙 미반영)');
+ }
+ if(s.day==='하')lines.push('선행 부위 분류: 레그프레스/레그익스텐션 = 대퇴사두 직접, 레그프레스 = 힙쓰러스트 부위 간접 (계획 세트수와 분리한 추정 분류)');
  if(s.note)lines.push('운동 메모: '+s.note);if(s.painNote)lines.push('통증 메모: '+s.painNote);
  if(!preview&&a.original?.verdict&&(a.original.verdict!==verdict||(a.original.note||'')!==note))lines.push('당시 저장 판정: '+a.original.verdict+(a.original.note?' · '+a.original.note:'')+' (현재 로직 재계산과 구분)');
  const body=state.body.find(b=>b.date===s.date);
@@ -417,7 +512,7 @@ export function sessionText(state,s,preview=null,overrides={}){
  for(const r of a.results){
   const applied=s.result?.details?.find(d=>d.exerciseId===r.rec.exerciseId)?.next;
   lines.push(' - '+r.rec.name+' | BASE '+recordText(r.base)+(r.base?' ('+(r.base.date||'날짜 미기록')+')':'')+' | PREV '+recordText(r.prev)+(r.prev?' ('+(r.prev.date||'날짜 미기록')+')':'')+' | 기존 첫세트 PR '+recordText(r.previousPR)+' | '+comparisonText(r.p)+' | '+(prLabel(r)?prLabel(r)+' | ':'')+'다음 중량 '+(overrides.weights?.[r.key]??r.next)+'kg ('+r.advice+')'+(!preview&&applied!=null&&applied!==r.next?' · 당시 적용 '+applied+'kg':''));
-  if(r.baseComparison.count)lines.push('   최초 대비: '+comparisonText(r.baseComparison)+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'% 반복수 변화':''));
+  if(r.baseComparison.count)lines.push('   최초 대비: '+comparisonText(r.baseComparison)+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'% 반복수 변화':''));else if(r.base)lines.push('   최초 대비: '+r.baseComparison.note);
   if(r.matchedBest)lines.push('   동일 '+r.matchedCount+'세트 기존 합계 최고: '+sumReps(r.matchedBest.sets,r.matchedCount)+'회'+(r.matchedDelta>0&&!r.matchedPR?' · 오늘 합계 +'+r.matchedDelta+'회 (유지 범위)':''));
   const time=t.byExercise[r.rec.exerciseId];if(time?.same.count)lines.push('   동일 종목 연속 간격: 평균 '+formatGap(time.same.average)+' / 중앙값 '+formatGap(time.same.median)+' (n='+time.same.count+')');
   if(time?.resume.count)lines.push('   중단 후 복귀 간격: 평균 '+formatGap(time.resume.average)+' (다른 종목 수행 포함, n='+time.resume.count+')');

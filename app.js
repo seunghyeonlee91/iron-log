@@ -1,6 +1,6 @@
-import {prCatalog,needsMigration,migrateState,sessionAnalysis,prLabel,comparisonText,captureExercise,setLocker,isValidLocker,bodyAutoFill,assistGroups,DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,hiddenExercises,isExerciseHidden,setExerciseHidden,reorderExercise,updateExercise,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.4.1';
-import {get,getMany,putManyChecked} from './storage.js?v=1.4.1';
-import * as cloud from './supabase.js?v=1.4.1';
+import {prCatalog,needsMigration,migrateState,sessionAnalysis,prLabel,comparisonText,captureExercise,alternatingBlocks,supersetLabels,WEEKDAYS,validDayKey,weekdayLabel,calendarCells,shiftMonth,diaryWorkouts,workoutFrequency,setLocker,isValidLocker,bodyAutoFill,assistGroups,DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,hiddenExercises,isExerciseHidden,setExerciseHidden,reorderExercise,updateExercise,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.5.0';
+import {get,getMany,putManyChecked} from './storage.js?v=1.5.0';
+import * as cloud from './supabase.js?v=1.5.0';
 const el=(q,root=document)=>root.querySelector(q);
 const root=el('#app'),dlg=el('#dialog'),toastEl=el('#toast');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -9,6 +9,8 @@ const readJSON=(key,fallback)=>{try{return JSON.parse(globalThis.localStorage?.g
 const writeJSON=(key,value)=>{try{globalThis.localStorage?.setItem(key,JSON.stringify(value))}catch{}};
 const UI_KEY='iron-log-v13-view',SIGNAL='iron-log-v13-revision';
 let ui=readJSON(UI_KEY,{}),entryMemory={};
+const touchKeypad=!!globalThis.matchMedia?.('(pointer: coarse)').matches;
+let padSelection=ui.pad||null,calendarMonth=validDayKey(ui.month+'-01')?ui.month:dateNow().slice(0,7),bodyDate=dateNow(),suspendedView=null,interactionEpoch=0;
 try{if(globalThis.history)globalThis.history.scrollRestoration='manual'}catch{}
 let initial=await getMany(['state','syncMeta','localRev','preV13Backup','preV13CloudBackup']);
 let state=initial.state||emptyState(),localRev=initial.localRev??0,meta=initial.syncMeta||{linked:false,revision:null,dirty:false,account:null};
@@ -26,13 +28,62 @@ function entryKey(d=state.draft){return 'iron-log-v13-input-'+(d?.id||'none')}
 function entries(d=state.draft){const key=entryKey(d);return readJSON(key,entryMemory[key]||{})}
 function rememberEntry(id,field,value){const key=entryKey(),current=entries();current[id]??={};current[id][field]=value;entryMemory[key]=current;writeJSON(key,current)}
 function clearEntries(d){const key=entryKey(d);delete entryMemory[key];try{globalThis.localStorage?.removeItem(key)}catch{}}
-function rememberView(){
- ui={page,historyTab,trendId,period,scroll:window.scrollY||0};
+function rememberView(force=false){
+ if(document.visibilityState==='hidden'&&suspendedView&&!force)return;
+ const focus=document.activeElement?.dataset;
+ ui={page,historyTab,trendId,period,month:calendarMonth,scroll:window.scrollY||0,pad:padSelection,focus:focus?.reps?{draftId:state.draft?.id,id:focus.reps}:null};
  writeJSON(UI_KEY,ui);
 }
+function padInput(){
+ if(!padSelection||page!=='today'||padSelection.draftId!==state.draft?.id||!isValidLocker(state.draft?.locker))return null;
+ const day=state.draft.day;
+ if(!currentExercises(state,day).some(e=>e.id===padSelection.id))return null;
+ return el('#r-'+CSS.escape(padSelection.id));
+}
+function renderRepPad(){
+ const pad=el('#repPad');if(!pad)return;
+ const input=touchKeypad?padInput():null;
+ if(!input){pad.hidden=true;padSelection=null;document.body?.classList?.remove('rep-pad-open');return}
+ const id=padSelection.id,ex=state.exercises.find(e=>e.id===id);
+ pad.hidden=false;document.body?.classList?.add('rep-pad-open');
+ pad.innerHTML='<div class="rep-pad-head"><div class="grow"><div class="muted">반복수 입력</div><b>'+esc(ex?.name||'')+'</b></div><strong id="repPadValue">'+esc(input.value||'—')+'</strong><button type="button" class="small" data-act="repClose" aria-label="반복수 입력창 닫기">닫기</button></div><div class="rep-keys">'+[1,2,3,4,5,6,7,8,9,'clear',0,'del'].map(k=>'<button type="button" data-act="repKey" data-key="'+k+'" '+(k==='del'?'aria-label="한 자리 지우기"':k==='clear'?'aria-label="모두 지우기"':'')+'>'+(k==='clear'?'C':k==='del'?'⌫':k)+'</button>').join('')+'</div><button type="button" class="primary wide rep-submit" data-act="repSave" data-id="'+esc(id)+'">+ 기록</button>';
+}
+function keepPadInputVisible(){
+ const input=padInput(),pad=el('#repPad');if(!input||pad?.hidden||!input.getBoundingClientRect||!pad.getBoundingClientRect)return;
+ const r=input.getBoundingClientRect(),limit=pad.getBoundingClientRect().top-12;
+ if(r.bottom>limit)window.scrollTo({top:Math.max(0,(window.scrollY||0)+r.bottom-limit),behavior:'instant'});
+}
+function openRepPad(id){
+ if(!touchKeypad||page!=='today'||!isValidLocker(state.draft?.locker))return;
+ padSelection={draftId:state.draft.id,id};renderRepPad();
+ if(!padInput())return;keepPadInputVisible();rememberView();
+}
+function closeRepPad(){padSelection=null;renderRepPad();rememberView()}
+function updateRepPadValue(){const input=padInput(),v=el('#repPadValue');if(input&&v)v.textContent=input.value||'—'}
+function repKey(key){
+ const input=padInput();if(!input)return;
+ let value=input.value||'';
+ if(key==='clear')value='';else if(key==='del')value=value.slice(0,-1);else if(/^[0-9]$/.test(key)&&value.length<3)value=(value==='0'?'':value)+key;
+ input.value=value;rememberEntry(padSelection.id,'reps',value);updateRepPadValue();rememberView();
+}
 let scrollSaveTimer;
-window.addEventListener('scroll',()=>{clearTimeout(scrollSaveTimer);scrollSaveTimer=setTimeout(rememberView,100)},{passive:true});
-window.addEventListener('pagehide',rememberView);
+window.addEventListener('scroll',()=>{clearTimeout(scrollSaveTimer);if(document.visibilityState!=='hidden')scrollSaveTimer=setTimeout(()=>rememberView(),80)},{passive:true});
+function freezeView(){
+ if(suspendedView)return;
+ clearTimeout(scrollSaveTimer);rememberView(true);
+ suspendedView={...ui,draftId:state.draft?.id,epoch:interactionEpoch};
+}
+function restoreView(snapshot){
+ if(!snapshot||snapshot.page!==page||snapshot.draftId!==state.draft?.id||snapshot.epoch!==interactionEpoch)return;
+ if(touchKeypad){padSelection=snapshot.pad||null;renderRepPad()}
+ else if(snapshot.focus?.draftId===state.draft?.id&&snapshot.focus?.id){el('#r-'+CSS.escape(snapshot.focus.id))?.focus?.({preventScroll:true})}
+ window.scrollTo({top:Math.max(0,Number(snapshot.scroll)||0),behavior:'instant'});
+ if(touchKeypad)keepPadInputVisible();
+ rememberView();
+}
+window.addEventListener('pagehide',freezeView);
+window.addEventListener('pageshow',()=>{if(suspendedView){const snapshot=suspendedView;suspendedView=null;restoreView(snapshot)}});
+document.addEventListener('pointerdown',()=>{interactionEpoch++},{passive:true});
 const previewRef={value:null,signature:null};
 const signature=()=>JSON.stringify(state);
 let committing=false,configSaving=false,suppressClickUntil=0;
@@ -103,15 +154,18 @@ async function syncCloud(manual=true){
 }
 window.addEventListener('online',()=>{status();syncCloud(false)});window.addEventListener('offline',status);
 document.addEventListener('visibilitychange',()=>{
- if(document.visibilityState==='visible')refreshLocal(false).then(()=>syncCloud(false)).catch(e=>toast(e.message));
- else rememberView();
+ if(document.visibilityState==='visible'){
+  const snapshot=suspendedView;suspendedView=null;restoreView(snapshot);
+  return refreshLocal(false).then(()=>syncCloud(false)).then(()=>restoreView(snapshot)).catch(e=>toast(e.message));
+ }
+ freezeView();
 });
 window.addEventListener('focus',()=>refreshLocal(false).catch(e=>toast(e.message)));
-function nav(p){page=p;render({reset:true});rememberView()}
+function nav(p){closeRepPad();page=p;if(p==='body'){bodyDate=dateNow();calendarMonth=bodyDate.slice(0,7)}render({reset:true});rememberView()}
 function draw(title,sub,extra=''){return '<div class="hero"><div><div class="eyebrow">IRON LOG</div><h1>'+esc(title)+'</h1><div class="sub">'+esc(sub)+'</div></div>'+extra+'</div>'}
 function chip(t,kind=''){return '<span class="chip '+kind+'">'+esc(t)+'</span>'}
 function dialog(html){
- dlg.innerHTML='<div class="dialog-heading"><div id="dialogNotice" class="dialog-notice" role="status" aria-live="polite" hidden></div><button type="button" class="dialog-x" data-act="close" aria-label="창 닫기" title="닫기">×</button></div><div class="dialog-content">'+html+'</div>';
+ closeRepPad();dlg.innerHTML='<div class="dialog-heading"><div id="dialogNotice" class="dialog-notice" role="status" aria-live="polite" hidden></div><button type="button" class="dialog-x" data-act="close" aria-label="창 닫기" title="닫기">×</button></div><div class="dialog-content">'+html+'</div>';
  if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
 }
 function close(){if(committing||configSaving)return;dlg.close();dlg.innerHTML='';previewRef.value=null;previewRef.signature=null}
@@ -121,9 +175,9 @@ function todayMarkup(){
  let counts=d?groupCounts(state,d):gs.map(g=>({name:g[0],planned:g[1],actual:0})),actual=d?.sets.length||0,planned=counts.reduce((s,c)=>s+c.planned,0);
  let order=d?summarize(state,d):[];
  return draw(DAY_TITLES[day],cycle+'사이클 · '+(d?.date||dateNow()),'<button class="small" data-act="chooseDay">운동 선택</button>')+
- '<section class="panel locker-panel"><form id="lockerForm" class="row locker-form" autocomplete="off"><div class="grow"><label for="lockerNumberV14">락커번호 · 기기 임시 보관</label><input id="lockerNumberV14" name="lockerNumberV14" type="text" inputmode="numeric" pattern="[0-9]{1,24}" maxlength="24" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="'+esc(isValidLocker(d?.locker)?d.locker:'')+'" placeholder="예: 127" required></div><button class="'+(isValidLocker(d?.locker)?'':'primary')+'" type="submit">'+(isValidLocker(d?.locker)?'변경':'운동 시작')+'</button></form>'+(isValidLocker(d?.locker)?'<div class="muted locker-ok">락커 '+esc(d.locker)+' · 기록 가능</div>':'<div class="muted">'+(d?.locker?'기존 락커번호가 올바르지 않습니다. ':'')+'숫자로 된 락커번호를 저장한 뒤 세트를 기록할 수 있습니다.</div>')+'</section>'+
+ '<section class="panel locker-panel"><form id="lockerForm" class="row locker-form" autocomplete="off"><div class="grow"><label for="lockerNumberV14">락커번호 · 기기 임시 보관</label><input id="lockerNumberV14" name="lockerNumberV14" type="text" inputmode="numeric" pattern="[0-9]{1,24}" maxlength="24" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="'+esc(isValidLocker(d?.locker)?d.locker:'')+'" placeholder="예: 73" required></div><button class="'+(isValidLocker(d?.locker)?'':'primary')+'" type="submit">'+(isValidLocker(d?.locker)?'변경':'운동 시작')+'</button></form>'+(isValidLocker(d?.locker)?'<div class="muted locker-ok">락커 '+esc(d.locker)+' · 기록 가능</div>':'<div class="muted">'+(d?.locker?'기존 락커번호가 올바르지 않습니다. ':'')+'숫자로 된 락커번호를 저장한 뒤 세트를 기록할 수 있습니다.</div>')+'</section>'+
 
- '<section class="panel" data-day-progress><div class="row between"><div><div class="muted">오늘 완료</div><span class="number">'+actual+'</span> <span class="muted">/ '+planned+'세트</span></div>'+chip(actual===planned&&planned?'완료':'블라인드 모드',actual===planned?'good':'')+'</div><div class="progress"><div style="width:'+Math.min(100,planned?actual/planned*100:0)+'%"></div></div><div class="row wrap">'+counts.map(c=>chip(c.name+' '+c.actual+'/'+c.planned,c.actual>=c.planned?'good':'')).join('')+'</div>'+(d?'<div class="draft-state"><span>임시 기록 · 이 기기에 저장</span><button class="small plain danger" data-act="discard">폐기</button></div>':'')+'</section>'+
+ '<section class="panel" data-day-progress><div class="row between"><div><div class="muted">오늘 완료</div><span class="number">'+actual+'</span> <span class="muted">/ '+planned+'세트</span></div>'+chip(actual===planned&&planned?'완료':'블라인드 모드',actual===planned?'good':'')+'</div><div class="progress"><div style="width:'+Math.min(100,planned?actual/planned*100:0)+'%"></div></div><div class="row wrap">'+counts.map(c=>'<button type="button" class="chip group-jump '+(c.actual>=c.planned?'good':'')+'" data-act="jumpGroup" data-group="'+esc(c.name)+'" aria-label="'+esc(c.name)+'으로 이동">'+esc(c.name)+' '+c.actual+'/'+c.planned+' <span aria-hidden="true">↓</span></button>').join('')+'</div>'+(d?'<div class="draft-state"><span>임시 기록 · 이 기기에 저장</span><button class="small plain danger" data-act="discard">폐기</button></div>':'')+'</section>'+
  (!state.exercises.length?'<section class="panel"><h2>첫 운동을 준비하세요</h2><p class="muted">기존 기록을 가져오거나 운동 종목을 직접 추가하세요. 이전 반복수는 이 화면에 표시되지 않습니다.</p><button class="primary wide" data-act="import">개인 기록 불러오기</button><button class="wide" style="margin-top:8px" data-act="addExercise">종목 추가</button></section>':'')+
  gs.map(g=>{
   let exercises=currentExercises(state,day).filter(e=>e.groups[day]===g[0]);let c=counts.find(x=>x.name===g[0]),hidden=hiddenExercises(state,day,g[0]);
@@ -157,13 +211,13 @@ function patchRecordedSet(id){
   }
  }
  if(top!=null&&input)window.scrollTo({top:Math.max(0,y+input.getBoundingClientRect().top-top),behavior:'instant'});
- rememberView();
+ updateRepPadValue();keepPadInputVisible();rememberView();
 }
 function exerciseCard(e,day,d,order,c){
  const id=esc(e.id),sets=(d?.sets||[]).filter(s=>s.exerciseId===e.id),r=order.find(x=>x.exerciseId===e.id),input=entries(d)[e.id]||{},w=input.weight??d?.weights?.[e.id]??sets.at(-1)?.weight??startWeight(state,e,day),t=d?.exerciseConfig?.[e.id]?.target||target(state,e,day);
  return '<article class="panel exercise" data-ex="'+id+'"><div class="row between exercise-header"><div class="grow"><h3><button type="button" class="exercise-name" data-act="editExercise" data-id="'+id+'">'+esc(e.name)+'</button></h3><div class="muted">'+t.min+'~'+t.max+'회 · 이 종목 '+sets.length+'세트</div><div class="group-progress">'+esc(c.name)+' '+c.actual+'/'+c.planned+' · <b>'+Math.max(0,c.planned-c.actual)+'세트 남음</b></div></div>'+(r?chip('순 '+r.order,'good'):chip('미수행'))+'<button type="button" class="drag-handle" data-act="panelPosition" data-id="'+id+'" aria-label="패널 순서 변경" title="길게 눌러 이동">⠿</button></div>'+
  (sets.length?'<div class="sets">'+sets.map((s,i)=>'<button class="set" data-act="editSet" data-id="'+esc(s.id)+'">'+(i+1)+'. '+fmt(s.weight)+'kg · <b>'+s.reps+'</b>회</button>').join('')+'</div>':'')+
- '<div class="entry"><div><label for="w-'+id+'">중량 kg</label><div class="weightfield"><input id="w-'+id+'" data-weight="'+id+'" type="number" inputmode="decimal" min="0" step="any" value="'+esc(w)+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'></div></div><div><label for="r-'+id+'">반복수</label><input id="r-'+id+'" data-reps="'+id+'" type="number" inputmode="numeric" min="0" max="999" step="1" placeholder="횟수" value="'+esc(input.reps??'')+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'></div><button class="primary" data-act="addSet" data-id="'+id+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'>+ 기록</button></div>'+
+ '<div class="entry"><div><label for="w-'+id+'">중량 kg</label><div class="weightfield"><input id="w-'+id+'" data-weight="'+id+'" type="number" inputmode="decimal" min="0" step="any" value="'+esc(w)+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'></div></div><div><label for="r-'+id+'">반복수</label><input id="r-'+id+'" data-reps="'+id+'" '+(touchKeypad?'type="text" inputmode="none" readonly aria-controls="repPad"':'type="number" inputmode="numeric" min="0" max="999" step="1"')+' placeholder="횟수" value="'+esc(input.reps??'')+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'></div><button class="primary" data-act="addSet" data-id="'+id+'" '+(!isValidLocker(d?.locker)?'disabled':'')+'>+ 기록</button></div>'+
  '<div class="row between" style="margin-top:6px"><div class="row"><button class="small" data-act="weightStep" data-id="'+id+'" data-dir="-1" '+(!isValidLocker(d?.locker)?'disabled':'')+'>− '+fmt(e.step||0)+'</button><button class="small" data-act="weightStep" data-id="'+id+'" data-dir="1" '+(!isValidLocker(d?.locker)?'disabled':'')+'>+ '+fmt(e.step||0)+'</button></div><button class="small plain" data-act="editExercise" data-id="'+id+'">종목 설정</button></div></article>';
 }
 function showHistory(){
@@ -188,12 +242,33 @@ function showTrends(){
  (points.length?'<div class="grid2" style="margin-top:12px"><div class="stat"><small>최근 첫 세트</small><strong>'+points.at(-1).first.reps+'회</strong></div><div class="stat"><small>최근 중량</small><strong>'+fmt(points.at(-1).first.weight)+'kg</strong></div></div>'+graph(points.filter(r=>r.first.weight===points.at(-1).first.weight).map(r=>({x:r.date.slice(5),y:r.first.reps})),'회')+points.slice(-12).reverse().map(r=>'<div class="listline"><span>'+esc(r.date)+' · '+(r.cycle===0?'적응':r.cycle+'사이클')+' '+r.day+'</span><b>'+fmt(r.first.weight)+'kg × '+r.first.reps+' · 순'+(r.order??'?')+'</b></div>').join(''):'<div class="empty">첫 세트 기록이 없습니다.</div>')+
  (trend?'<hr class="section-divider"><h3>최초 대비 장기 추세</h3><p class="muted">BASE '+esc(recordText(trend.base))+' · '+esc(trend.base?.date||'미기록')+'</p><p>'+esc(comparisonText(trend.baseComparison))+(trend.baseComparison.pct!=null?' · '+trend.baseComparison.pct.toFixed(1)+'%':'')+'</p><p class="muted">PREV '+esc(recordText(trend.prev))+' · '+esc(comparisonText(trend.p))+'</p>':'')+'<p class="muted">중량·운동 순서가 다르면 반복수만으로 진전 여부를 판단하지 않습니다.</p>'+trendIntervals(points)+'</section><section class="panel"><h2>체중 추세</h2><div class="grid2"><div class="stat"><small>최근 체중</small><strong>'+(latest.length?latest.at(-1).weight+'kg':'—')+'</strong></div><div class="stat"><small>7일 평균</small><strong>'+(m?m.value.toFixed(2)+'kg':'—')+'</strong><small>'+(m?m.n+'/7일 기록':'')+'</small></div></div>'+graph(latest.slice(-30).map(b=>({x:b.date.slice(5),y:b.weight})),'kg')+'</section><section class="panel"><h2>사이클 점검</h2><p>'+((state.settings.cycle-1)>=10?'10사이클 평가 시점입니다.':(state.settings.cycle-1)>=3?'3사이클 이상 완료. 기록과 회복 상태를 점검하세요.':'초기 사이클 관찰 중. 하루의 변동만으로 루틴을 변경하지 않습니다.')+'</p><button class="wide" data-act="copyExport">심층 분석용 기록 복사</button></section>';
 }
+function calendarMarkup(){
+ const today=dateNow(),workouts=diaryWorkouts(state),frequency=workoutFrequency(state,today,workouts),month=calendarMonth;
+ const info=frequency.weekly==null?'<div class="muted">정식 5분할 시작일을 선택하세요.</div>':'<div class="frequency-number"><strong>'+frequency.weekly.toFixed(1)+'</strong><span> 회 / 주</span></div><div class="muted">'+frequency.start+' ~ '+today+' · '+frequency.elapsed+'일 중 '+frequency.days+'일 운동</div>';
+ const breakdown='<div class="frequency-caption">부위별 주당 평균</div><div class="frequency-by-day">'+DAYS.map((day,i)=>{
+  const f=frequency.byDay[day],value=f.weekly==null?'—':f.weekly.toFixed(1);
+  return '<div class="frequency-day" aria-label="'+fullDay[day]+' 주당 평균 '+(f.weekly==null?'미계산':value+'회')+'"><span class="frequency-day-label mark-'+i+'">'+fullDay[day]+'</span><div><strong>'+value+'</strong>'+(f.weekly==null?'':'<small>회</small>')+'</div></div>';
+ }).join('')+'</div>';
+ return '<section class="panel diary-calendar" id="diaryCalendar"><div class="row between"><h2>운동 달력</h2><button class="small" data-act="calendarToday">이번 달</button></div><div class="frequency-box">'+info+breakdown+'<form id="splitStartForm" class="row"><div class="grow"><label for="splitStart">5분할 시작일</label><input id="splitStart" name="start" type="date" max="'+today+'" value="'+esc(frequency.start||'')+'" required></div><button class="small" type="submit">적용</button></form><div class="muted">정식 1사이클부터 · 같은 날 여러 부위는 전체 1회, 부위별 각각 1회 · 러닝만 한 날 제외</div></div><div class="row between calendar-nav"><button class="small" type="button" data-act="calendarPrev" aria-label="이전 달">‹</button><b>'+month.slice(0,4)+'년 '+Number(month.slice(5))+'월</b><button class="small" type="button" data-act="calendarNext" aria-label="다음 달">›</button></div><div class="calendar-grid">'+WEEKDAYS.map((day,i)=>'<div class="calendar-weekday weekday-'+i+'">'+day+'</div>').join('')+calendarCells(month).map(date=>{
+  if(!date)return '<div class="calendar-empty" aria-hidden="true"></div>';
+  const workout=workouts.get(date),day=Number(date.slice(-2)),marks=workout?.days||[],label=date+' '+weekdayLabel(date)+(marks.length?' · '+marks.map(d=>fullDay[d]).join(', '):' · 운동 기록 없음');
+  return '<button type="button" class="calendar-cell '+(date===today?'calendar-today ':'')+(date===bodyDate?'calendar-selected ':'')+(marks.length?'has-workout':'')+'" data-act="editBody" data-id="'+date+'" aria-label="'+esc(label)+'"><span class="calendar-date">'+day+'</span><span class="calendar-marks">'+marks.map(d=>'<span class="calendar-mark mark-'+DAYS.indexOf(d)+'">'+d+'</span>').join('')+'</span></button>';
+ }).join('')+'</div><div class="legend row wrap">'+DAYS.map((d,i)=>'<span class="legend-item"><span class="calendar-mark mark-'+i+'">'+d+'</span>'+fullDay[d]+'</span>').join('')+'</div></section>';
+}
+function refreshCalendar(){const old=el('#diaryCalendar');if(old&&typeof old.outerHTML==='string')old.outerHTML=calendarMarkup();else if(page==='body')render()}
+function loadBodyDate(date,{scroll=false}={}){
+ if(!validDayKey(date))return;
+ bodyDate=date;calendarMonth=date.slice(0,7);
+ const b=state.body.find(x=>x.date===date)||{date},form=el('#bodyForm');
+ if(form?.elements){for(const k of ['date','weight','fatPct','muscle','fatMass','note'])form.elements[k].value=b[k]??'';form.elements.running.checked=bodyRunning(b);resetBodyAuto(form);el('#autoActivity').textContent=activityLabel(state,date);if(scroll)form.scrollIntoView?.({behavior:'smooth',block:'start'})}
+ refreshCalendar();rememberView();
+}
 function showBody(){
- let date=dateNow(),b=state.body.find(x=>x.date===date)||{};
- let items=[...state.body];for(let i=0;i>=-6;i--){let t=new Date(date+'T12:00:00');t.setDate(t.getDate()+i);let key=[t.getFullYear(),String(t.getMonth()+1).padStart(2,'0'),String(t.getDate()).padStart(2,'0')].join('-');if(!items.some(b=>b.date===key))items.push({date:key,placeholder:true})}items.sort((a,c)=>c.date.localeCompare(a.date));
- root.innerHTML=draw('체중·운동일지','매일 체중과 선택적인 인바디 기록')+
+ let date=bodyDate,b=state.body.find(x=>x.date===date)||{},today=dateNow();
+ const workoutMap=diaryWorkouts(state);let items=[...state.body];for(let date of workoutMap.keys())if(!items.some(b=>b.date===date))items.push({date});for(let i=0;i>=-6;i--){let t=new Date(today+'T12:00:00');t.setDate(t.getDate()+i);let key=[t.getFullYear(),String(t.getMonth()+1).padStart(2,'0'),String(t.getDate()).padStart(2,'0')].join('-');if(!items.some(b=>b.date===key))items.push({date:key,placeholder:true})}items.sort((a,c)=>c.date.localeCompare(a.date));
+ root.innerHTML=draw('체중·운동일지','매일 체중과 선택적인 인바디 기록')+calendarMarkup()+
  '<section class="panel"><form id="bodyForm" class="formStack"><div><label>날짜</label><input name="date" type="date" value="'+date+'" required></div><div class="grid2">'+[['weight','체중 kg'],['fatPct','체지방률 %'],['muscle','골격근량 kg'],['fatMass','체지방량 kg']].map(([k,l])=>'<div><label>'+l+'</label><input name="'+k+'" type="number" inputmode="decimal" min="0" '+(k==='fatPct'?'max="100" ':'')+'step="0.1" value="'+esc(b[k]??'')+'"></div>').join('')+'</div><div class="muted" id="bodyAutoHint" aria-live="polite">체중과 체지방량 또는 체지방률 입력 시 나머지를 자동 계산합니다. 직접 입력한 값은 유지합니다.</div><div class="auto-activity"><label>운동 내역 · 기록 확정 시 자동 반영</label><b id="autoActivity">'+esc(activityLabel(state,date))+'</b></div><label class="row"><input name="running" type="checkbox" '+(bodyRunning(b)?'checked':'')+'>러닝</label><div><label>메모</label><input name="note" value="'+esc(b.note||'')+'"></div><button class="primary" type="submit">일지 저장</button></form></section>'+
- '<section class="panel"><h2>최근 일지</h2>'+items.map(b=>'<div class="listline diary-row"><div class="diary-detail"><b class="diary-date">'+esc(b.date)+'</b> <b class="diary-activity">'+esc(activityLabel(state,b.date))+'</b><div class="muted diary-meta">'+[b.fatPct!=null?b.fatPct+'%':'',b.muscle!=null?'근육 '+b.muscle:'',b.fatMass!=null?'지방 '+b.fatMass:'',b.note].filter(Boolean).map(esc).join(' · ')+'</div></div><b class="diary-weight">'+(b.weight>0?Number(b.weight).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:3})+'kg':'—')+'</b><button class="small diary-edit" data-act="editBody" data-id="'+esc(b.date)+'">수정</button></div>').join('')+'</section>';
+ '<section class="panel"><h2>최근 일지</h2>'+items.map(b=>'<div class="listline diary-row"><div class="diary-detail"><b class="diary-date">'+esc(b.date)+' ('+weekdayLabel(b.date)+')</b> <b class="diary-activity">'+esc(activityLabel(state,b.date)==='미기록'?(workoutMap.get(b.date)?.days.join(' · ')||'미기록'):activityLabel(state,b.date))+'</b><div class="muted diary-meta">'+[b.fatPct!=null?b.fatPct+'%':'',b.muscle!=null?'근육 '+b.muscle:'',b.fatMass!=null?'지방 '+b.fatMass:'',b.note].filter(Boolean).map(esc).join(' · ')+'</div></div><b class="diary-weight">'+(b.weight>0?Number(b.weight).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:3})+'kg':'—')+'</b><button class="small diary-edit" data-act="editBody" data-id="'+esc(b.date)+'">수정</button></div>').join('')+'</section>';
 }
 function showSettings(){
  let c=cloud.info();
@@ -202,11 +277,12 @@ function showSettings(){
  '<section class="panel"><div class="row between"><h2>종목 및 루틴</h2><button class="small" data-act="addExercise">+ 종목</button></div><div class="row wrap">'+DAYS.map(d=>'<button class="small" data-act="editRoutine" data-day="'+d+'">'+fullDay[d]+' 루틴</button>').join('')+'</div>'+state.exercises.map(e=>'<div class="listline"><div><b>'+esc(e.name)+'</b><div class="muted">'+Object.keys(e.groups).join(' · ')+' / 증감 단위 '+fmt(e.step||0)+'kg</div></div><button class="small" data-act="editExercise" data-id="'+esc(e.id)+'">수정</button></div>').join('')+'</section>'+
  '<section class="panel"><h2>데이터 백업</h2><div class="grid2"><button data-act="backup">JSON 다운로드</button><button data-act="import">JSON 불러오기</button></div><p class="muted">백업에는 개인 운동 데이터가 포함됩니다. 공개 GitHub 저장소에 올리지 마세요.</p>'+((backup12||cloudBackup12)?'<div class="row wrap">'+(backup12?'<button class="small" data-act="backupV12">업데이트 전 기기 원본</button>':'')+(cloudBackup12?'<button class="small" data-act="backupCloudV12">업데이트 전 클라우드 원본</button>':'')+'</div>':'')+(c.session?'<button class="wide" data-act="backupCloud" style="margin-top:8px">현재 클라우드 JSON 다운로드</button>':'')+'</section>'+
  '<section class="panel"><h2>Supabase 동기화</h2><p class="muted">계정별 데이터는 Supabase의 RLS 정책으로 보호합니다. DB 비밀번호나 service_role 키는 입력하지 않습니다.</p><form id="cloudForm" class="formStack"><div><label>Project URL</label><input name="url" type="url" value="'+esc(c.config?.url||'')+'" placeholder="https://...supabase.co" required></div><div><label>Publishable key (또는 anon key)</label><input name="key" value="'+esc(c.config?.key||'')+'" autocomplete="off" required></div><button type="submit">연결 설정 저장</button></form>'+
- (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.4.1 · 규칙 기반 · AI API 미사용</p></section>';
+ (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.5 · 규칙 기반 · AI API 미사용</p></section>';
 }
 function render({reset=false,anchor=null,restore=null}={}){
  const y=window.scrollY||0,old=anchor?el(anchor):null,top=old?.getBoundingClientRect?.().top;
  status();if(page==='today')showToday();else if(page==='history')showHistory();else if(page==='trends')showTrends();else if(page==='body')showBody();else showSettings();
+ renderRepPad();
  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.nav===page));
  const next=anchor?el(anchor):null,after=next?.getBoundingClientRect?.().top;
  const destination=reset?0:restore!=null?restore:top!=null&&after!=null?y+after-top:y;
@@ -251,17 +327,23 @@ function timingPanel(d){
  const metric=(name,x)=>'<div class="stat"><small>'+name+'</small><strong class="time-number">'+formatGap(x.average)+'</strong><small>중앙값 '+formatGap(x.median)+' · '+x.count+'회</small></div>';
  return '<section class="panel time-panel"><h2>기록 간격 분석</h2><div class="stat"><small>첫~마지막 기록 경과</small><strong class="time-number">'+formatGap(t.span)+'</strong><small>시각 '+t.timed+'/'+d.sets.length+'세트 기록</small></div><div class="grid2" style="margin-top:8px">'+metric('동일 종목 연속',t.same)+metric('종목 전환',t.transition)+'</div>'+Object.entries(t.byExercise).map(([id,v])=>'<div class="listline"><div><b>'+esc(exName(id))+'</b><div class="muted">연속 '+v.same.count+'회'+(v.resume.count?' · 복귀 '+v.resume.count+'회':'')+'</div></div><div class="time-value">평균 '+formatGap(v.same.average)+'<br><span class="muted">중앙값 '+formatGap(v.same.median)+(v.resume.count?' · 복귀 '+formatGap(v.resume.average):'')+'</span></div></div>').join('')+'<p class="muted">기록 버튼 사이의 간격입니다. 다음 세트 수행·입력 시간을 포함하며 실제 휴식시간과 다릅니다.</p><details><summary>자동 기록된 세트 순서 및 간격 보기</summary><div class="time-list">'+t.rows.map(row=>'<div class="listline"><div><b>'+row.sequence+'. '+esc(exName(row.exerciseId))+' '+row.exerciseSequence+'세트'+'</b><div class="muted">'+localClock(row.recordedAt)+' · '+fmt(row.weight)+'kg × '+row.reps+'회</div></div><div class="time-value"><b>'+formatGap(row.gap)+'</b><div class="muted">'+(row.resumed?'종목 재개 · 복귀 '+formatGap(row.resumeGap):({same:'동일 종목',transition:'종목 전환',first:'첫 기록'}[row.type]))+'</div></div></div>').join('')+'</div></details></section>';
 }
-function getPreviewOverrides(form,p){let fd=new FormData(form);return {verdict:fd.get('verdict'),note:fd.get('note'),weights:Object.fromEntries(p.results.map(r=>[r.key,fd.get('next_'+r.key)==null||fd.get('next_'+r.key)===''?r.next:Number(fd.get('next_'+r.key))]))}}
+function lockerMarkup(locker){return isValidLocker(locker)?'<div class="settlement-locker"><span>락커번호</span><strong>'+esc(locker)+'</strong></div>':''}
+function supersetPanel(session,preview=false){
+ const blocks=supersetLabels(session);if(!blocks.length)return '';
+ const name=id=>session.exerciseConfig?.[id]?.name||state.exercises.find(e=>e.id===id)?.name||id;
+ return '<section class="panel superset-panel"><h2>교대 수행 · 슈퍼세트</h2>'+blocks.map(b=>'<div class="superset-line"><b>'+esc(b.exerciseIds.map(name).join(' ↔ '))+'</b><div class="muted">전체 '+b.start+'~'+b.end+'세트 · '+b.pairs+'회 교대</div>'+(preview?'<label class="row"><input type="checkbox" name="superset_'+b.key+'" '+(b.confirmed?'checked':'')+'>슈퍼세트로 수행했음</label>':chip(b.confirmed?'슈퍼세트 확인':'교대 수행 감지 · 미확인',b.confirmed?'good':''))+'</div>').join('')+'<div class="muted">기록 순서 기반 표시 · 수행력 판정 및 PR·증량 기준 미반영</div></section>';
+}
+function getPreviewOverrides(form,p){let fd=new FormData(form);return {verdict:fd.get('verdict'),note:fd.get('note'),supersets:alternatingBlocks(state.draft).filter(b=>fd.has('superset_'+b.key)).map(b=>b.key),weights:Object.fromEntries(p.results.map(r=>[r.key,fd.get('next_'+r.key)==null||fd.get('next_'+r.key)===''?r.next:Number(fd.get('next_'+r.key))]))}}
 function finishDialog(){
  let d=state.draft;if(!d?.sets.length)return;let p=previewSettlement(state,d);previewRef.value=p;previewRef.signature=signature();
- dialog('<h2>결산 미리보기 · '+DAY_TITLES[d.day]+'</h2><p class="muted">아직 확정하지 않았습니다. 연습은 기록 폐기, 실제 운동은 기록 확정을 누르세요.</p><div class="row between"><b>'+p.actual+' / '+p.planned+'세트</b>'+chip(p.actual===p.planned?'완료':'세트수 확인',p.actual===p.planned?'good':'warn')+'</div><div class="row wrap" style="margin:10px 0">'+p.counts.map(c=>chip(c.name+' '+c.actual+'/'+c.planned,c.actual===c.planned?'good':'warn')).join('')+'</div><form id="settleForm" class="formStack">'+p.results.map(r=>'<div class="panel" style="margin:0"><div class="row wrap"><h3 class="grow">'+esc(r.rec.name)+'</h3>'+chip(r.p.status,r.p.status==='상승'?'good':r.p.status==='하락'?'bad':'warn')+(prLabel(r)?chip(prLabel(r),r.pr?'good':'warn'):'')+'</div><p class="muted">PREV '+esc(recordText(r.prev))+' / 오늘 '+esc(recordText(r.rec))+'</p><p class="muted">기존 첫 세트 PR '+esc(recordText(r.previousPR))+'</p><p>'+esc(comparisonText(r.p))+'</p><p class="muted">BASE '+esc(recordText(r.base))+' · '+esc(comparisonText(r.baseComparison))+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'%':'')+'</p><p class="muted">선행 전체 '+(r.rec.preceding??'?')+' · 직접 '+(r.rec.directPreceding??'?')+' · 간접 '+(r.rec.indirectPreceding??'?')+'세트</p>'+(r.intervalNotes.length?'<div class="interval-note">'+r.intervalNotes.map(n=>'<p>'+esc(n)+'</p>').join('')+'<div class="muted">간격 영향 가능성 · 다른 변수도 고려</div></div>':'')+'<label>다음 시작 중량 · '+esc(r.advice)+'</label><input name="next_'+esc(r.key)+'" type="number" min="0" step="any" value="'+r.next+'" required></div>').join('')+timingPanel(d)+'<div><label>종합 판정(수정 가능) · 신뢰도 '+esc(p.confidence)+'</label><select name="verdict">'+[['상','상승'],['유','유지'],['하','하락'],['보류','판정 보류']].map(([v,l])=>'<option value="'+v+'" '+(p.verdict===v?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div><label>특이사항</label><input name="note" value="'+esc(p.notes.join('·'))+'"></div><button class="wide" type="button" data-act="copyPreview">AI 분석용 결산 복사</button>'+(p.actual!==p.planned||p.counts.some(c=>c.actual!==c.planned)?'<label class="row"><input type="checkbox" name="confirmIncomplete" required> 미달/초과 세트가 있는 상태로 확정</label>':'')+'<div class="settle-actions"><div class="grid2"><button type="button" data-act="close">수정하기</button><button class="danger" type="button" data-act="discard">기록 폐기</button></div><button class="primary wide" type="submit">기록 확정 · PREV/PR 갱신</button></div></form>');
+ dialog('<h2>결산 미리보기 · '+DAY_TITLES[d.day]+'</h2>'+lockerMarkup(d.locker)+'<p class="muted">아직 확정하지 않았습니다. 연습은 기록 폐기, 실제 운동은 기록 확정을 누르세요.</p><div class="row between"><b>'+p.actual+' / '+p.planned+'세트</b>'+chip(p.actual===p.planned?'완료':'세트수 확인',p.actual===p.planned?'good':'warn')+'</div><div class="row wrap" style="margin:10px 0">'+p.counts.map(c=>chip(c.name+' '+c.actual+'/'+c.planned,c.actual===c.planned?'good':'warn')).join('')+'</div><form id="settleForm" class="formStack">'+supersetPanel(d,true)+p.results.map(r=>'<div class="panel" style="margin:0"><div class="row wrap"><h3 class="grow">'+esc(r.rec.name)+'</h3>'+chip(r.p.status,r.p.status==='상승'?'good':r.p.status==='하락'?'bad':'warn')+(prLabel(r)?chip(prLabel(r),r.pr?'good':'warn'):'')+'</div><p class="muted">PREV '+esc(recordText(r.prev))+' / 오늘 '+esc(recordText(r.rec))+'</p><p class="muted">기존 첫 세트 PR '+esc(recordText(r.previousPR))+'</p><p>'+esc(comparisonText(r.p))+'</p><p class="muted">BASE '+esc(recordText(r.base))+' · '+esc(comparisonText(r.baseComparison))+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'%':'')+'</p><p class="muted">선행 전체 '+(r.rec.preceding??'?')+' · 직접 '+(r.rec.directPreceding??'?')+' · 간접 '+(r.rec.indirectPreceding??'?')+'세트</p>'+(r.intervalNotes.length?'<div class="interval-note">'+r.intervalNotes.map(n=>'<p>'+esc(n)+'</p>').join('')+'<div class="muted">간격 영향 가능성 · 다른 변수도 고려</div></div>':'')+'<label>다음 시작 중량 · '+esc(r.advice)+'</label><input name="next_'+esc(r.key)+'" type="number" min="0" step="any" value="'+r.next+'" required></div>').join('')+timingPanel(d)+'<div><label>종합 판정(수정 가능) · 신뢰도 '+esc(p.confidence)+'</label><select name="verdict">'+[['상','상승'],['유','유지'],['하','하락'],['보류','판정 보류']].map(([v,l])=>'<option value="'+v+'" '+(p.verdict===v?'selected':'')+'>'+l+'</option>').join('')+'</select></div><div><label>특이사항</label><input name="note" value="'+esc(p.notes.join('·'))+'"></div><button class="wide" type="button" data-act="copyPreview">AI 분석용 결산 복사</button>'+(p.actual!==p.planned||p.counts.some(c=>c.actual!==c.planned)?'<label class="row"><input type="checkbox" name="confirmIncomplete" required> 미달/초과 세트가 있는 상태로 확정</label>':'')+'<div class="settle-actions"><div class="grid2"><button type="button" data-act="close">수정하기</button><button class="danger" type="button" data-act="discard">기록 폐기</button></div><button class="primary wide" type="submit">기록 확정 · PREV/PR 갱신</button></div></form>');
 }
-function showSession(s){
+function showSession(s,locker=''){
  if(!s)return;const a=sessionAnalysis(state,s),old=a.original;
- dialog('<h2>'+esc(s.date)+' · '+fullDay[s.day]+'</h2><p class="muted">'+s.sets.length+'세트 · '+esc(a.verdict)+' '+esc(a.note)+' · 신뢰도 '+esc(a.confidence)+'</p>'+
+ dialog('<h2>'+esc(s.date)+' · '+fullDay[s.day]+'</h2>'+lockerMarkup(locker)+'<p class="muted">'+s.sets.length+'세트 · '+esc(a.verdict)+' '+esc(a.note)+' · 신뢰도 '+esc(a.confidence)+'</p>'+
  (old?.verdict&&(old.verdict!==a.verdict||(old.note||'')!==a.note)?'<p class="muted">당시 저장 판정: '+esc(old.verdict+' '+(old.note||''))+' (보존)</p>':'')+
  (s.note?'<p>운동 메모: '+esc(s.note)+'</p>':'')+(s.painNote?'<p>통증 메모: '+esc(s.painNote)+'</p>':'')+
- a.results.map(r=>'<section class="panel"><div class="row wrap"><h3 class="grow">'+esc(r.rec.name)+'</h3>'+chip(r.p.status,r.p.status==='상승'?'good':r.p.status==='하락'?'bad':'')+(prLabel(r)?chip(prLabel(r),r.pr?'good':'warn'):'')+'</div><p>'+esc(recordText(r.rec))+'</p><div class="muted">선행 전체 '+(r.rec.preceding??'?')+' · 직접 '+(r.rec.directPreceding??'?')+' · 간접 '+(r.rec.indirectPreceding??'?')+'세트'+(r.rec.configInferred?' · 과거 분류 추정':'')+'<br>목표 '+(r.target?r.target.min+'~'+r.target.max+'회':'미기록')+'</div><p class="muted">PREV '+esc(recordText(r.prev))+'</p><p>'+esc(comparisonText(r.p))+'</p><p class="muted">BASE '+esc(recordText(r.base))+' · '+esc(comparisonText(r.baseComparison))+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'%':'')+'</p><p class="muted">기존 첫 세트 최고 '+esc(recordText(r.previousPR))+'</p><div class="muted">다음 '+fmt(r.next)+'kg · '+esc(r.advice)+'</div></section>').join('')+
+ supersetPanel(s)+a.results.map(r=>'<section class="panel"><div class="row wrap"><h3 class="grow">'+esc(r.rec.name)+'</h3>'+chip(r.p.status,r.p.status==='상승'?'good':r.p.status==='하락'?'bad':'')+(prLabel(r)?chip(prLabel(r),r.pr?'good':'warn'):'')+'</div><p>'+esc(recordText(r.rec))+'</p><div class="muted">선행 전체 '+(r.rec.preceding??'?')+' · 직접 '+(r.rec.directPreceding??'?')+' · 간접 '+(r.rec.indirectPreceding??'?')+'세트'+(r.rec.configInferred?' · 과거 분류 추정':'')+'<br>목표 '+(r.target?r.target.min+'~'+r.target.max+'회':'미기록')+'</div><p class="muted">PREV '+esc(recordText(r.prev))+'</p><p>'+esc(comparisonText(r.p))+'</p><p class="muted">BASE '+esc(recordText(r.base))+' · '+esc(comparisonText(r.baseComparison))+(r.baseComparison.pct!=null?' · '+r.baseComparison.pct.toFixed(1)+'%':'')+'</p><p class="muted">기존 첫 세트 최고 '+esc(recordText(r.previousPR))+'</p><div class="muted">다음 '+fmt(r.next)+'kg · '+esc(r.advice)+'</div></section>').join('')+
  timingPanel(s)+'<button class="wide" data-act="copySession" data-id="'+esc(s.id)+'">AI 분석용 결산 복사</button><button class="wide plain" data-act="close">닫기</button>');
 }
 function download(name,data,type){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -280,12 +362,19 @@ async function connectCloud(){
  render();toast('클라우드 연결 완료');
 }
 document.addEventListener('click',async e=>{
+ if(touchKeypad&&e.target.dataset?.reps){openRepPad(e.target.dataset.reps);return}
  let btn=e.target.closest('button');if(!btn)return;if(Date.now()<suppressClickUntil){e.preventDefault();return;}let a=btn.dataset.act;if(btn.dataset.nav){nav(btn.dataset.nav);return}if(btn.dataset.history){historyTab=btn.dataset.history;render();return}if(!a)return;e.preventDefault();
  try{
+ if(a==='repKey'){repKey(btn.dataset.key);return}
+ if(a==='repClose'){closeRepPad();return}
+ if(a==='repSave'){const input=padInput();if(input&&padSelection.id===btn.dataset.id)el('button[data-act="addSet"][data-id="'+CSS.escape(padSelection.id)+'"]')?.click?.();return}
  let id=btn.dataset.id,d=state.draft;
  if(committing||configSaving)return;
  if(await refreshLocal(true)||committing||configSaving)return;d=state.draft;
  if(a==='close'){close();return}
+ if(a==='jumpGroup'){closeRepPad();const group=el('[data-group-title="'+CSS.escape(btn.dataset.group)+'"]');group?.scrollIntoView?.({behavior:'smooth',block:'start'});return}
+ if(a==='calendarPrev'||a==='calendarNext'||a==='calendarToday'){calendarMonth=a==='calendarToday'?dateNow().slice(0,7):shiftMonth(calendarMonth,a==='calendarPrev'?-1:1);refreshCalendar();rememberView();return}
+
  if(a==='addSet'){
   if(!isValidLocker(d?.locker)){toast('먼저 TODAY 상단에서 숫자로 된 락커번호를 저장하세요.');return}
   let w=el('#w-'+CSS.escape(id)),r=el('#r-'+CSS.escape(id)),weight=Number(w.value),reps=Number(r.value);
@@ -295,7 +384,7 @@ document.addEventListener('click',async e=>{
   catch(err){state=old;btn.disabled=false;throw err}
   finally{committing=false}
   rememberEntry(id,'weight',String(weight));rememberEntry(id,'reps','');
-  patchRecordedSet(id);toast('세트 임시 저장 완료');return
+  patchRecordedSet(id);updateRepPadValue();toast('세트 임시 저장 완료');return
  }
  if(a==='weightStep'){if(!isValidLocker(d?.locker))return;let w=el('#w-'+CSS.escape(id)),ex=state.exercises.find(x=>x.id===id);w.value=Math.max(0,Number((Number(w.value)+Number(btn.dataset.dir)*ex.step).toFixed(3)));rememberEntry(id,'weight',String(w.value));return}
  if(a==='editSet'){let s=d.sets.find(x=>x.id===id);dialog('<h2>세트 수정</h2><form id="setForm" class="formStack"><input type="hidden" name="setId" value="'+esc(id)+'"><div><label>중량</label><input name="weight" type="number" min="0" step="any" value="'+s.weight+'" required></div><div><label>반복수</label><input name="reps" type="number" min="0" max="999" step="1" value="'+s.reps+'" required></div><button type="submit" class="primary">수정 저장</button><button type="button" class="danger" data-act="deleteSet" data-id="'+esc(id)+'">세트 삭제</button><button type="button" data-act="close">취소</button></form>');return}
@@ -312,7 +401,7 @@ document.addEventListener('click',async e=>{
  }
  if(a==='editOrder'){dialog('<h2>실제 종목 수행 순서</h2><p class="muted">종목 순서는 세트 입력 순서로 자동 계산됩니다. 실제 수행과 입력 순서가 다를 때만 수정하세요. 동일 숫자는 입력하지 마세요.</p><form id="orderForm" class="formStack">'+summarize(state,d).map(r=>'<div class="row"><label class="grow">'+esc(r.name)+'</label><input style="width:90px" name="'+esc(r.exerciseId)+'" type="number" min="1" max="99" value="'+r.order+'" required></div>').join('')+'<button class="primary">저장</button><button type="button" data-act="close">취소</button></form>');return}
  if(a==='note'){dialog('<h2>운동 메모</h2><form id="noteForm" class="formStack"><label>운동 특이사항 (선택)</label><textarea name="note" rows="3">'+esc(d.note)+'</textarea><label>통증·불편함 (선택)</label><textarea name="painNote" rows="3">'+esc(d.painNote||'')+'</textarea><button class="primary wide">저장</button></form>');return}
- if(a==='discard'){if(!d)return;if(confirm('이 임시 운동을 폐기할까요? 확정 기록과 PREV/PR은 변경되지 않습니다.')){discardDraft(state);await persist(false);clearEntries(d);close();render();toast('임시 운동 폐기 완료')}return}
+ if(a==='discard'){if(!d)return;if(confirm('이 임시 운동을 폐기할까요? 확정 기록과 PREV/PR은 변경되지 않습니다.')){discardDraft(state);await persist(false);clearEntries(d);closeRepPad();close();render();toast('임시 운동 폐기 완료')}return}
  if(a==='settle'){finishDialog();return}
  if(a==='copyPreview'){if(!previewRef.value||previewRef.signature!==signature()){toast('데이터가 변경되었습니다. 결산을 다시 열어 주세요.');return}let f=el('#settleForm');copy(sessionText(state,d,previewRef.value,getPreviewOverrides(f,previewRef.value)));return}
  if(a==='session'){showSession(state.sessions.find(s=>s.id===id));return}
@@ -323,7 +412,7 @@ document.addEventListener('click',async e=>{
  if(a==='backupCloud'){const remote=await cloud.pull();if(!remote){toast('클라우드 기록 없음');return}download('iron-log-cloud-'+dateNow()+'.json',JSON.stringify(remote.state,null,2),'application/json');return}
  if(a==='backup'){download('iron-log-backup-'+dateNow()+'.json',JSON.stringify(state,null,2),'application/json');return}
  if(a==='import'){let f=document.createElement('input');f.type='file';f.accept='.json,application/json';f.onchange=async()=>{try{let s=validateState(JSON.parse(await f.files[0].text()));if((state.sessions.length||state.exercises.length)&&!confirm('현재 기기의 기록을 파일 데이터로 교체할까요? 먼저 백업을 권장합니다.'))return;state=migrateState(s).state;await persist();nav('today');toast('기록 불러오기 완료')}catch(err){toast(err.message)}};f.click();return}
- if(a==='editBody'){let b=state.body.find(x=>x.date===id)||{date:id},form=el('#bodyForm');for(let k of ['date','weight','fatPct','muscle','fatMass','note'])form.elements[k].value=b[k]??'';form.elements.running.checked=bodyRunning(b);resetBodyAuto(form);el('#autoActivity').textContent=activityLabel(state,id);form.scrollIntoView({behavior:'smooth'});return}
+ if(a==='editBody'){loadBodyDate(id,{scroll:true});return}
  if(a==='editRoutine'){let day=btn.dataset.day;dialog('<h2>'+fullDay[day]+' 루틴</h2><form id="routineForm" class="formStack"><input type="hidden" name="day" value="'+day+'">'+state.groups[day].map((g,i)=>'<div><label>'+esc(g[0])+' · 세트 / 최소 반복 / 최대 반복</label><div class="grid3">'+g.slice(1).map((v,j)=>'<input name="g'+i+'_'+j+'" type="number" min="1" max="99" value="'+v+'" required>').join('')+'</div></div>').join('')+'<button class="primary">루틴 저장</button><button type="button" data-act="close">취소</button></form>');return}
  if(a==='linkCloud'){await connectCloud();return}
  if(a==='sync'){await syncCloud(true);return}
@@ -340,7 +429,7 @@ document.addEventListener('submit',async e=>{
  e.preventDefault();if(committing||configSaving)return;let f=e.target,formId=f.getAttribute('id'),fd=new FormData(f),v=k=>fd.get(k),n=k=>Number(v(k)),d=state.draft;
  try{
  if(await refreshLocal(true)||committing||configSaving)return;d=state.draft;
- if(!['lockerForm','exerciseForm','setForm','dayForm','orderForm','noteForm','settleForm','bodyForm','ruleForm','routineForm','cloudForm','loginForm'].includes(formId))throw Error('저장할 화면을 확인하지 못했습니다. 창을 닫고 다시 열어 주세요.');
+ if(!['lockerForm','exerciseForm','setForm','dayForm','orderForm','noteForm','settleForm','bodyForm','splitStartForm','ruleForm','routineForm','cloudForm','loginForm'].includes(formId))throw Error('저장할 화면을 확인하지 못했습니다. 창을 닫고 다시 열어 주세요.');
  if(formId==='lockerForm'){
   const old=structuredClone(state);committing=true;
   try{if(!d)state.draft=d=makeDraft(state);setLocker(d,v('lockerNumberV14'));await persist(false)}
@@ -368,9 +457,10 @@ document.addEventListener('submit',async e=>{
   const old=state,oldDirty=meta.dirty;let s;
   try{const next=structuredClone(state);s=commitSettlement(next,next.draft,previewRef.value,getPreviewOverrides(f,previewRef.value));state=next;await persist()}
   catch(err){state=old;meta.dirty=oldDirty;clearTimeout(syncTimer);submit.disabled=false;throw err}finally{committing=false}
-  clearEntries(d);close();historyTab='sessions';nav('history');showSession(s);toast('기록 확정 · PREV·PR 갱신')
+  const locker=d.locker;clearEntries(d);close();historyTab='sessions';nav('history');showSession(s,locker);toast('기록 확정 · PREV·PR 갱신')
  }
- if(formId==='bodyForm'){let date=v('date'),b=state.body.find(x=>x.date===date)||{date};if(!state.body.includes(b))state.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note');await persist();render();toast('일지 저장 완료')}
+ if(formId==='splitStartForm'){const date=v('start');if(!validDayKey(date)||date>dateNow())throw Error('시작일을 올바르게 선택하세요.');await saveConfig(next=>{next.settings.fiveSplitStart=date});refreshCalendar();toast('5분할 시작일 저장 완료');return}
+ if(formId==='bodyForm'){let date=v('date'),b=state.body.find(x=>x.date===date)||{date};if(!state.body.includes(b))state.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note');bodyDate=date;calendarMonth=date.slice(0,7);await persist();render();toast('일지 저장 완료')}
  if(formId==='ruleForm'){state.settings.rules={successes:n('successes'),downGap:n('downGap'),compareOrder:fd.has('compareOrder')};await persist();render();toast('규칙 저장')}
  if(formId==='routineForm'){let day=v('day');state.groups[day]=state.groups[day].map((g,i)=>{let a=n('g'+i+'_1'),b=n('g'+i+'_2');if(a>b)throw Error('반복수 범위를 확인하세요.');return[g[0],n('g'+i+'_0'),a,b]});await persist();close();render();toast('루틴 저장')}
  if(formId==='cloudForm'){let c=cloud.info().config;await cloud.configure(v('url'),v('key'));if(c?.url!==v('url').trim().replace(/\/$/,'')||c?.key!==v('key').trim()){meta={linked:false,dirty:false,revision:null,account:null};await persist(false)}render();toast('연결 설정 저장')}
@@ -454,7 +544,7 @@ document.addEventListener('input',e=>{
  }
  if(t.dataset?.weight)rememberEntry(t.dataset.weight,'weight',t.value);if(t.dataset?.reps)rememberEntry(t.dataset.reps,'reps',t.value)
 });
-document.addEventListener('change',async e=>{let t=e.target;if(t.name?.startsWith('group_')&&t.value==='숄더프레스'){const day=t.name.slice(6),i=state.groups[day]?.findIndex(g=>g[0]==='측면 어깨');if(i>=0&&t.form?.elements?.['assist_'+day+'_'+i])t.form.elements['assist_'+day+'_'+i].checked=true}if(t.id==='period')period=t.value;if(t.id==='trendSelect'){trendId=t.value;render()}if(t.dataset.weight)rememberEntry(t.dataset.weight,'weight',t.value);if(t.dataset.reps)rememberEntry(t.dataset.reps,'reps',t.value);if(t.name==='date'&&t.form?.id==='bodyForm'){let b=state.body.find(x=>x.date===t.value)||{};for(let k of ['weight','fatPct','muscle','fatMass','note'])t.form.elements[k].value=b[k]??'';t.form.elements.running.checked=bodyRunning(b);resetBodyAuto(t.form);el('#autoActivity').textContent=activityLabel(state,t.value)}});
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id?.startsWith('r-')){e.preventDefault();let id=e.target.id.slice(2);el('button[data-act="addSet"][data-id="'+CSS.escape(id)+'"]')?.click()}});
-const initialScroll=Number(ui.scroll)||0;render({restore:initialScroll});if(meta.linked)syncCloud(false);
+document.addEventListener('change',async e=>{let t=e.target;if(t.name?.startsWith('group_')&&t.value==='숄더프레스'){const day=t.name.slice(6),i=state.groups[day]?.findIndex(g=>g[0]==='측면 어깨');if(i>=0&&t.form?.elements?.['assist_'+day+'_'+i])t.form.elements['assist_'+day+'_'+i].checked=true}if(t.id==='period')period=t.value;if(t.id==='trendSelect'){trendId=t.value;render()}if(t.dataset.weight)rememberEntry(t.dataset.weight,'weight',t.value);if(t.dataset.reps)rememberEntry(t.dataset.reps,'reps',t.value);if(t.name==='date'&&t.form?.id==='bodyForm')loadBodyDate(t.value)});
+document.addEventListener('keydown',e=>{interactionEpoch++;if(touchKeypad&&padInput()&&e.target.dataset?.reps===padSelection.id&&(/^[0-9]$/.test(e.key)||e.key==='Backspace'||e.key==='Delete')){e.preventDefault();repKey(e.key==='Backspace'?'del':e.key==='Delete'?'clear':e.key);return}if(e.key==='Enter'&&e.target.id?.startsWith('r-')){e.preventDefault();let id=e.target.id.slice(2);el('button[data-act="addSet"][data-id="'+CSS.escape(id)+'"]')?.click()}});
+const initialScroll=Number(ui.scroll)||0;render({restore:initialScroll});if(touchKeypad&&padSelection)keepPadInputVisible();if(meta.linked)syncCloud(false);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(console.warn);
