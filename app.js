@@ -1,6 +1,6 @@
-import {prCatalog,needsMigration,migrateState,sessionAnalysis,prLabel,comparisonText,captureExercise,alternatingBlocks,supersetLabels,WEEKDAYS,validDayKey,weekdayLabel,calendarCells,shiftMonth,diaryWorkouts,workoutFrequency,setLocker,isValidLocker,bodyAutoFill,assistGroups,DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,hiddenExercises,isExerciseHidden,setExerciseHidden,reorderExercise,updateExercise,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.5.0';
-import {get,getMany,putManyChecked} from './storage.js?v=1.5.0';
-import * as cloud from './supabase.js?v=1.5.0';
+import {prCatalog,needsMigration,migrateState,sessionAnalysis,prLabel,comparisonText,captureExercise,alternatingBlocks,supersetLabels,WEEKDAYS,validDayKey,weekdayLabel,calendarCells,shiftMonth,diaryWorkouts,workoutFrequency,setLocker,isValidLocker,bodyAutoFill,assistGroups,DAYS,DAY_TITLES,addRecordedSet,timingAnalysis,intervalStats,formatGap,activityLabel,bodyRunning,sessionText,cloudSnapshot,mergeRemoteState,discardDraft,emptyState,uid,dateNow,fmt,contextKey,startWeight,target,currentExercises,hiddenExercises,isExerciseHidden,setExerciseHidden,reorderExercise,updateExercise,makeDraft,groupCounts,previewSettlement,commitSettlement,recordText,meanWeight,validateState,exportText,summarize} from './core.js?v=1.5.1';
+import {get,getMany,putManyChecked} from './storage.js?v=1.5.1';
+import * as cloud from './supabase.js?v=1.5.1';
 const el=(q,root=document)=>root.querySelector(q);
 const root=el('#app'),dlg=el('#dialog'),toastEl=el('#toast');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -65,6 +65,49 @@ function repKey(key){
  let value=input.value||'';
  if(key==='clear')value='';else if(key==='del')value=value.slice(0,-1);else if(/^[0-9]$/.test(key)&&value.length<3)value=(value==='0'?'':value)+key;
  input.value=value;rememberEntry(padSelection.id,'reps',value);updateRepPadValue();rememberView();
+}
+// All four InBody measures use fixed-point input: 322 is 32.2, 650 is 65.0.
+const BODY_FIELDS={weight:['체중','kg'],fatPct:['체지방률','%'],muscle:['골격근량','kg'],fatMass:['체지방량','kg']};
+let bodyPadEntry=null;
+function bodyPadForm(){return bodyPadEntry&&page==='body'&&el('#bodyForm')===bodyPadEntry.form?bodyPadEntry.form:null}
+function bodyFieldValue(value){const n=Number(value);return value==null||value===''?'':Number.isFinite(n)&&Math.abs(n*10-Math.round(n*10))<1e-8?n.toFixed(1):String(value)}
+function bodyDigitsValue(digits){if(!digits)return '';const padded=digits.padStart(2,'0');return Number(padded.slice(0,-1))+'.'+padded.slice(-1)}
+function closeBodyPad(){
+ bodyPadEntry=null;const pad=el('#bodyPad');if(pad)pad.hidden=true;
+ document.body?.classList?.remove('body-pad-open');
+}
+function openBodyPad(input){
+ if(page!=='body'||input?.form?.id!=='bodyForm'||!Object.hasOwn(BODY_FIELDS,input.name))return;
+ if(bodyPadForm()&&bodyPadEntry.field===input.name)return;
+ const form=input.form,pad=el('#bodyPad');if(!pad)return;
+ const field=input.name,[label,unit]=BODY_FIELDS[field],value=input.value;
+ bodyPadEntry={form,field,digits:value===''?'':String(Math.round(Number(value)*10)),replace:true};
+ pad.hidden=false;document.body?.classList?.add('body-pad-open');
+ const next=Object.keys(BODY_FIELDS)[Object.keys(BODY_FIELDS).indexOf(field)+1];
+ pad.innerHTML='<div class="rep-pad-head"><div class="grow"><b>'+label+' 입력</b><div class="muted">'+esc(form.elements.date.value)+'</div></div><strong id="bodyPadValue">'+esc(bodyFieldValue(value)||'—')+'</strong><span class="muted">'+unit+'</span><button type="button" class="small" data-act="bodyPadClose" aria-label="입력창 닫기">닫기</button></div><div class="body-pad-hint">마지막 숫자는 자동으로 소수점 첫째 자리</div><div class="rep-keys">'+[1,2,3,4,5,6,7,8,9,'clear',0,'del'].map(k=>'<button type="button" data-act="bodyPadKey" data-key="'+k+'" '+(k==='del'?'aria-label="한 자리 지우기"':k==='clear'?'aria-label="모두 지우기"':'')+'>'+(k==='del'?'⌫':k==='clear'?'C':k)+'</button>').join('')+'</div><div class="body-pad-actions">'+(next?'<button type="button" class="rep-submit" data-act="bodyPadNext" data-field="'+next+'">다음 항목</button>':'')+'<button type="button" class="primary rep-submit" data-act="bodyPadSave">일지 저장</button></div>';
+ input.focus?.({preventScroll:true});
+ const r=input.getBoundingClientRect?.(),limit=pad.getBoundingClientRect?.().top-12;
+ if(r&&r.bottom>limit)window.scrollTo({top:Math.max(0,(window.scrollY||0)+r.bottom-limit),behavior:'instant'});
+}
+function bodyPadKey(key){
+ const form=bodyPadForm();if(!form||committing||configSaving)return;
+ let digits=bodyPadEntry.digits;
+ if(key==='clear')digits='';
+ else if(key==='del')digits=digits.slice(0,-1);
+ else if(/^[0-9]$/.test(key)){
+  if(bodyPadEntry.replace)digits='';
+  if(digits.length<8)digits=(digits+key).replace(/^0+(?=\d)/,'');
+ }else return;
+ bodyPadEntry.replace=false;bodyPadEntry.digits=digits;
+ const value=bodyDigitsValue(digits),input=form.elements[bodyPadEntry.field];
+ if(input.value!==value){input.value=value;updateBodyAuto(input)}
+ el('#bodyPadValue').textContent=value||'—';
+}
+function saveBodyPad(){
+ const form=bodyPadForm();if(!form||committing||configSaving)return;
+ // Request the regular form submission: validation, diary saving, and cloud sync are shared.
+ if(typeof form.requestSubmit==='function')form.requestSubmit();
+ else form.querySelector('[type="submit"]')?.click();
 }
 let scrollSaveTimer;
 window.addEventListener('scroll',()=>{clearTimeout(scrollSaveTimer);if(document.visibilityState!=='hidden')scrollSaveTimer=setTimeout(()=>rememberView(),80)},{passive:true});
@@ -161,11 +204,11 @@ document.addEventListener('visibilitychange',()=>{
  freezeView();
 });
 window.addEventListener('focus',()=>refreshLocal(false).catch(e=>toast(e.message)));
-function nav(p){closeRepPad();page=p;if(p==='body'){bodyDate=dateNow();calendarMonth=bodyDate.slice(0,7)}render({reset:true});rememberView()}
+function nav(p){closeBodyPad();closeRepPad();page=p;if(p==='body'){bodyDate=dateNow();calendarMonth=bodyDate.slice(0,7)}render({reset:true});rememberView()}
 function draw(title,sub,extra=''){return '<div class="hero"><div><div class="eyebrow">IRON LOG</div><h1>'+esc(title)+'</h1><div class="sub">'+esc(sub)+'</div></div>'+extra+'</div>'}
 function chip(t,kind=''){return '<span class="chip '+kind+'">'+esc(t)+'</span>'}
 function dialog(html){
- closeRepPad();dlg.innerHTML='<div class="dialog-heading"><div id="dialogNotice" class="dialog-notice" role="status" aria-live="polite" hidden></div><button type="button" class="dialog-x" data-act="close" aria-label="창 닫기" title="닫기">×</button></div><div class="dialog-content">'+html+'</div>';
+ closeBodyPad();closeRepPad();dlg.innerHTML='<div class="dialog-heading"><div id="dialogNotice" class="dialog-notice" role="status" aria-live="polite" hidden></div><button type="button" class="dialog-x" data-act="close" aria-label="창 닫기" title="닫기">×</button></div><div class="dialog-content">'+html+'</div>';
  if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
 }
 function close(){if(committing||configSaving)return;dlg.close();dlg.innerHTML='';previewRef.value=null;previewRef.signature=null}
@@ -258,16 +301,16 @@ function calendarMarkup(){
 function refreshCalendar(){const old=el('#diaryCalendar');if(old&&typeof old.outerHTML==='string')old.outerHTML=calendarMarkup();else if(page==='body')render()}
 function loadBodyDate(date,{scroll=false}={}){
  if(!validDayKey(date))return;
- bodyDate=date;calendarMonth=date.slice(0,7);
+ closeBodyPad();bodyDate=date;calendarMonth=date.slice(0,7);
  const b=state.body.find(x=>x.date===date)||{date},form=el('#bodyForm');
- if(form?.elements){for(const k of ['date','weight','fatPct','muscle','fatMass','note'])form.elements[k].value=b[k]??'';form.elements.running.checked=bodyRunning(b);resetBodyAuto(form);el('#autoActivity').textContent=activityLabel(state,date);if(scroll)form.scrollIntoView?.({behavior:'smooth',block:'start'})}
+ if(form?.elements){for(const k of ['date','weight','fatPct','muscle','fatMass','note'])form.elements[k].value=Object.hasOwn(BODY_FIELDS,k)?bodyFieldValue(b[k]):b[k]??'';form.elements.running.checked=bodyRunning(b);resetBodyAuto(form);el('#autoActivity').textContent=activityLabel(state,date);if(scroll)form.scrollIntoView?.({behavior:'smooth',block:'start'})}
  refreshCalendar();rememberView();
 }
 function showBody(){
  let date=bodyDate,b=state.body.find(x=>x.date===date)||{},today=dateNow();
  const workoutMap=diaryWorkouts(state);let items=[...state.body];for(let date of workoutMap.keys())if(!items.some(b=>b.date===date))items.push({date});for(let i=0;i>=-6;i--){let t=new Date(today+'T12:00:00');t.setDate(t.getDate()+i);let key=[t.getFullYear(),String(t.getMonth()+1).padStart(2,'0'),String(t.getDate()).padStart(2,'0')].join('-');if(!items.some(b=>b.date===key))items.push({date:key,placeholder:true})}items.sort((a,c)=>c.date.localeCompare(a.date));
  root.innerHTML=draw('체중·운동일지','매일 체중과 선택적인 인바디 기록')+calendarMarkup()+
- '<section class="panel"><form id="bodyForm" class="formStack"><div><label>날짜</label><input name="date" type="date" value="'+date+'" required></div><div class="grid2">'+[['weight','체중 kg'],['fatPct','체지방률 %'],['muscle','골격근량 kg'],['fatMass','체지방량 kg']].map(([k,l])=>'<div><label>'+l+'</label><input name="'+k+'" type="number" inputmode="decimal" min="0" '+(k==='fatPct'?'max="100" ':'')+'step="0.1" value="'+esc(b[k]??'')+'"></div>').join('')+'</div><div class="muted" id="bodyAutoHint" aria-live="polite">체중과 체지방량 또는 체지방률 입력 시 나머지를 자동 계산합니다. 직접 입력한 값은 유지합니다.</div><div class="auto-activity"><label>운동 내역 · 기록 확정 시 자동 반영</label><b id="autoActivity">'+esc(activityLabel(state,date))+'</b></div><label class="row"><input name="running" type="checkbox" '+(bodyRunning(b)?'checked':'')+'>러닝</label><div><label>메모</label><input name="note" value="'+esc(b.note||'')+'"></div><button class="primary" type="submit">일지 저장</button></form></section>'+
+ '<section class="panel"><form id="bodyForm" class="formStack"><div><label>날짜</label><input name="date" type="date" value="'+date+'" required></div><div class="grid2">'+[['weight','체중 kg'],['fatPct','체지방률 %'],['muscle','골격근량 kg'],['fatMass','체지방량 kg']].map(([k,l])=>'<div><label for="body-'+k+'">'+l+'</label><input id="body-'+k+'" name="'+k+'" type="number" inputmode="none" readonly aria-controls="bodyPad" min="0" '+(k==='fatPct'?'max="100" ':'')+'step="0.1" value="'+esc(bodyFieldValue(b[k]))+'"></div>').join('')+'</div><div class="muted" id="bodyAutoHint" aria-live="polite">체중과 체지방량 또는 체지방률 입력 시 나머지를 자동 계산합니다. 직접 입력한 값은 유지합니다.</div><div class="auto-activity"><label>운동 내역 · 기록 확정 시 자동 반영</label><b id="autoActivity">'+esc(activityLabel(state,date))+'</b></div><label class="row"><input name="running" type="checkbox" '+(bodyRunning(b)?'checked':'')+'>러닝</label><div><label>메모</label><input name="note" value="'+esc(b.note||'')+'"></div><button class="primary" type="submit">일지 저장</button></form></section>'+
  '<section class="panel"><h2>최근 일지</h2>'+items.map(b=>'<div class="listline diary-row"><div class="diary-detail"><b class="diary-date">'+esc(b.date)+' ('+weekdayLabel(b.date)+')</b> <b class="diary-activity">'+esc(activityLabel(state,b.date)==='미기록'?(workoutMap.get(b.date)?.days.join(' · ')||'미기록'):activityLabel(state,b.date))+'</b><div class="muted diary-meta">'+[b.fatPct!=null?b.fatPct+'%':'',b.muscle!=null?'근육 '+b.muscle:'',b.fatMass!=null?'지방 '+b.fatMass:'',b.note].filter(Boolean).map(esc).join(' · ')+'</div></div><b class="diary-weight">'+(b.weight>0?Number(b.weight).toLocaleString('ko-KR',{minimumFractionDigits:1,maximumFractionDigits:3})+'kg':'—')+'</b><button class="small diary-edit" data-act="editBody" data-id="'+esc(b.date)+'">수정</button></div>').join('')+'</section>';
 }
 function showSettings(){
@@ -277,9 +320,10 @@ function showSettings(){
  '<section class="panel"><div class="row between"><h2>종목 및 루틴</h2><button class="small" data-act="addExercise">+ 종목</button></div><div class="row wrap">'+DAYS.map(d=>'<button class="small" data-act="editRoutine" data-day="'+d+'">'+fullDay[d]+' 루틴</button>').join('')+'</div>'+state.exercises.map(e=>'<div class="listline"><div><b>'+esc(e.name)+'</b><div class="muted">'+Object.keys(e.groups).join(' · ')+' / 증감 단위 '+fmt(e.step||0)+'kg</div></div><button class="small" data-act="editExercise" data-id="'+esc(e.id)+'">수정</button></div>').join('')+'</section>'+
  '<section class="panel"><h2>데이터 백업</h2><div class="grid2"><button data-act="backup">JSON 다운로드</button><button data-act="import">JSON 불러오기</button></div><p class="muted">백업에는 개인 운동 데이터가 포함됩니다. 공개 GitHub 저장소에 올리지 마세요.</p>'+((backup12||cloudBackup12)?'<div class="row wrap">'+(backup12?'<button class="small" data-act="backupV12">업데이트 전 기기 원본</button>':'')+(cloudBackup12?'<button class="small" data-act="backupCloudV12">업데이트 전 클라우드 원본</button>':'')+'</div>':'')+(c.session?'<button class="wide" data-act="backupCloud" style="margin-top:8px">현재 클라우드 JSON 다운로드</button>':'')+'</section>'+
  '<section class="panel"><h2>Supabase 동기화</h2><p class="muted">계정별 데이터는 Supabase의 RLS 정책으로 보호합니다. DB 비밀번호나 service_role 키는 입력하지 않습니다.</p><form id="cloudForm" class="formStack"><div><label>Project URL</label><input name="url" type="url" value="'+esc(c.config?.url||'')+'" placeholder="https://...supabase.co" required></div><div><label>Publishable key (또는 anon key)</label><input name="key" value="'+esc(c.config?.key||'')+'" autocomplete="off" required></div><button type="submit">연결 설정 저장</button></form>'+
- (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.5 · 규칙 기반 · AI API 미사용</p></section>';
+ (c.session?'<p class="muted">로그인: '+esc(c.session.user?.email)+'</p><div class="grid2"><button data-act="linkCloud">'+(meta.linked?'클라우드 상태 확인':'클라우드 연결 시작')+'</button><button data-act="sync">지금 동기화</button><button data-act="logout">로그아웃</button><button data-act="cloudPull">클라우드에서 복원</button></div>':'<form id="loginForm" class="formStack" style="margin-top:14px"><div><label>앱 사용자 이메일</label><input name="email" type="email" required></div><div><label>앱 사용자 비밀번호(대시보드/DB 비밀번호 아님)</label><input name="password" type="password" required></div><button class="primary" type="submit">로그인</button></form>')+'<p class="muted">'+(meta.linked?'확정 기록 자동 동기화 · 임시 운동은 이 기기에만 저장':'연결 전에는 기기 내부에만 저장')+'</p></section><section class="panel"><h2>설치 및 버전</h2><p class="muted">Chrome 메뉴에서 앱 설치. 최초 온라인 실행 후 오프라인 사용 가능.</p><button class="wide" data-act="persistStorage">기기 저장 보존 요청</button><p class="muted">v1.5.1 · 규칙 기반 · AI API 미사용</p></section>';
 }
 function render({reset=false,anchor=null,restore=null}={}){
+ closeBodyPad();
  const y=window.scrollY||0,old=anchor?el(anchor):null,top=old?.getBoundingClientRect?.().top;
  status();if(page==='today')showToday();else if(page==='history')showHistory();else if(page==='trends')showTrends();else if(page==='body')showBody();else showSettings();
  renderRepPad();
@@ -362,9 +406,16 @@ async function connectCloud(){
  render();toast('클라우드 연결 완료');
 }
 document.addEventListener('click',async e=>{
+ if(e.target.form?.id==='bodyForm'&&Object.hasOwn(BODY_FIELDS,e.target.name)){openBodyPad(e.target);return}
+ if(e.target.form?.id==='bodyForm'&&e.target.matches?.('input:not([readonly]),textarea,select'))closeBodyPad();
  if(touchKeypad&&e.target.dataset?.reps){openRepPad(e.target.dataset.reps);return}
  let btn=e.target.closest('button');if(!btn)return;if(Date.now()<suppressClickUntil){e.preventDefault();return;}let a=btn.dataset.act;if(btn.dataset.nav){nav(btn.dataset.nav);return}if(btn.dataset.history){historyTab=btn.dataset.history;render();return}if(!a)return;e.preventDefault();
  try{
+ if(a==='bodyPadKey'){bodyPadKey(btn.dataset.key);return}
+ if(a==='bodyPadClose'){closeBodyPad();return}
+ if(a==='bodyPadSave'){saveBodyPad();return}
+ if(a==='bodyPadNext'){const form=bodyPadForm();if(form)openBodyPad(form.elements[btn.dataset.field]);return}
+ if(a==='jumpGroup'){closeRepPad();const group=el('[data-group-title="'+CSS.escape(btn.dataset.group)+'"]');group?.scrollIntoView?.({behavior:'instant',block:'start'});return}
  if(a==='repKey'){repKey(btn.dataset.key);return}
  if(a==='repClose'){closeRepPad();return}
  if(a==='repSave'){const input=padInput();if(input&&padSelection.id===btn.dataset.id)el('button[data-act="addSet"][data-id="'+CSS.escape(padSelection.id)+'"]')?.click?.();return}
@@ -372,7 +423,6 @@ document.addEventListener('click',async e=>{
  if(committing||configSaving)return;
  if(await refreshLocal(true)||committing||configSaving)return;d=state.draft;
  if(a==='close'){close();return}
- if(a==='jumpGroup'){closeRepPad();const group=el('[data-group-title="'+CSS.escape(btn.dataset.group)+'"]');group?.scrollIntoView?.({behavior:'smooth',block:'start'});return}
  if(a==='calendarPrev'||a==='calendarNext'||a==='calendarToday'){calendarMonth=a==='calendarToday'?dateNow().slice(0,7):shiftMonth(calendarMonth,a==='calendarPrev'?-1:1);refreshCalendar();rememberView();return}
 
  if(a==='addSet'){
@@ -460,7 +510,7 @@ document.addEventListener('submit',async e=>{
   const locker=d.locker;clearEntries(d);close();historyTab='sessions';nav('history');showSession(s,locker);toast('기록 확정 · PREV·PR 갱신')
  }
  if(formId==='splitStartForm'){const date=v('start');if(!validDayKey(date)||date>dateNow())throw Error('시작일을 올바르게 선택하세요.');await saveConfig(next=>{next.settings.fiveSplitStart=date});refreshCalendar();toast('5분할 시작일 저장 완료');return}
- if(formId==='bodyForm'){let date=v('date'),b=state.body.find(x=>x.date===date)||{date};if(!state.body.includes(b))state.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note');bodyDate=date;calendarMonth=date.slice(0,7);await persist();render();toast('일지 저장 완료')}
+ if(formId==='bodyForm'){const date=v('date');if(!validDayKey(date))throw Error('날짜를 올바르게 선택하세요.');for(const [k,[label]] of Object.entries(BODY_FIELDS)){const value=v(k);if(value!==''&&(!Number.isFinite(Number(value))||Number(value)<0||(k==='fatPct'&&Number(value)>100)))throw Error(label+' 입력값을 확인하세요.')}await saveConfig(next=>{let b=next.body.find(x=>x.date===date)||{date};if(!next.body.includes(b))next.body.push(b);for(let k of ['weight','fatPct','muscle','fatMass']){if(v(k)==='')delete b[k];else b[k]=n(k)}b.running=fd.has('running');b.runningEdited=true;b.note=v('note')});bodyDate=date;calendarMonth=date.slice(0,7);render();toast('일지 저장 완료')}
  if(formId==='ruleForm'){state.settings.rules={successes:n('successes'),downGap:n('downGap'),compareOrder:fd.has('compareOrder')};await persist();render();toast('규칙 저장')}
  if(formId==='routineForm'){let day=v('day');state.groups[day]=state.groups[day].map((g,i)=>{let a=n('g'+i+'_1'),b=n('g'+i+'_2');if(a>b)throw Error('반복수 범위를 확인하세요.');return[g[0],n('g'+i+'_0'),a,b]});await persist();close();render();toast('루틴 저장')}
  if(formId==='cloudForm'){let c=cloud.info().config;await cloud.configure(v('url'),v('key'));if(c?.url!==v('url').trim().replace(/\/$/,'')||c?.key!==v('key').trim()){meta={linked:false,dirty:false,revision:null,account:null};await persist(false)}render();toast('연결 설정 저장')}
@@ -532,9 +582,7 @@ document.addEventListener('beforeinput',e=>{
  }
 });
 document.addEventListener('compositionend',e=>{if(e.target.id==='lockerNumberV14')checkLockerInput(e.target)});
-document.addEventListener('input',e=>{
- const t=e.target;
- if(t.id==='lockerNumberV14'&&!e.isComposing)checkLockerInput(t);
+function updateBodyAuto(t){
  if(t.form?.id==='bodyForm'&&['weight','fatPct','fatMass'].includes(t.name)){
   const f=t.form,keys=['weight','fatPct','fatMass'],input=Object.fromEntries(keys.map(k=>[k,f.elements[k].value]));
   const a=bodyAutoFill(input,t.name,f.dataset.autoFat||null);
@@ -542,9 +590,16 @@ document.addEventListener('input',e=>{
   if(a.derived)f.dataset.autoFat=a.derived;else delete f.dataset.autoFat;
   el('#bodyAutoHint').textContent=a.derived?(a.derived==='fatPct'?'체지방률':'체지방량')+' 자동 계산 · 직접 수정 가능':bodyAutoHint;
  }
+}
+document.addEventListener('input',e=>{
+ const t=e.target;
+ if(t.id==='lockerNumberV14'&&!e.isComposing)checkLockerInput(t);
+ updateBodyAuto(t);
  if(t.dataset?.weight)rememberEntry(t.dataset.weight,'weight',t.value);if(t.dataset?.reps)rememberEntry(t.dataset.reps,'reps',t.value)
 });
 document.addEventListener('change',async e=>{let t=e.target;if(t.name?.startsWith('group_')&&t.value==='숄더프레스'){const day=t.name.slice(6),i=state.groups[day]?.findIndex(g=>g[0]==='측면 어깨');if(i>=0&&t.form?.elements?.['assist_'+day+'_'+i])t.form.elements['assist_'+day+'_'+i].checked=true}if(t.id==='period')period=t.value;if(t.id==='trendSelect'){trendId=t.value;render()}if(t.dataset.weight)rememberEntry(t.dataset.weight,'weight',t.value);if(t.dataset.reps)rememberEntry(t.dataset.reps,'reps',t.value);if(t.name==='date'&&t.form?.id==='bodyForm')loadBodyDate(t.value)});
-document.addEventListener('keydown',e=>{interactionEpoch++;if(touchKeypad&&padInput()&&e.target.dataset?.reps===padSelection.id&&(/^[0-9]$/.test(e.key)||e.key==='Backspace'||e.key==='Delete')){e.preventDefault();repKey(e.key==='Backspace'?'del':e.key==='Delete'?'clear':e.key);return}if(e.key==='Enter'&&e.target.id?.startsWith('r-')){e.preventDefault();let id=e.target.id.slice(2);el('button[data-act="addSet"][data-id="'+CSS.escape(id)+'"]')?.click()}});
+document.addEventListener('keydown',e=>{interactionEpoch++;
+ if(e.target.form?.id==='bodyForm'&&Object.hasOwn(BODY_FIELDS,e.target.name)){if(e.key==='Enter'||e.key===' '){e.preventDefault();if(bodyPadForm()&&bodyPadEntry.field===e.target.name)saveBodyPad();else openBodyPad(e.target);return}if(e.key==='Escape'){closeBodyPad();return}if(/^[0-9]$/.test(e.key)||e.key==='Backspace'||e.key==='Delete'){e.preventDefault();openBodyPad(e.target);bodyPadKey(e.key==='Backspace'?'del':e.key==='Delete'?'clear':e.key);return}}
+ if(touchKeypad&&padInput()&&e.target.dataset?.reps===padSelection.id&&(/^[0-9]$/.test(e.key)||e.key==='Backspace'||e.key==='Delete')){e.preventDefault();repKey(e.key==='Backspace'?'del':e.key==='Delete'?'clear':e.key);return}if(e.key==='Enter'&&e.target.id?.startsWith('r-')){e.preventDefault();let id=e.target.id.slice(2);el('button[data-act="addSet"][data-id="'+CSS.escape(id)+'"]')?.click()}});
 const initialScroll=Number(ui.scroll)||0;render({restore:initialScroll});if(touchKeypad&&padSelection)keepPadInputVisible();if(meta.linked)syncCloud(false);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(console.warn);

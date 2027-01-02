@@ -94,3 +94,17 @@ input[data-reps][readonly]:not(:disabled){cursor:pointer}
 #bodyForm{scroll-margin-top:84px}
 .diary-date{white-space:normal;overflow-wrap:normal}
 @media(max-width:380px){.calendar-grid{gap:3px}.calendar-cell{min-height:54px}.calendar-mark{font-size:10px;padding:2px}.rep-keys button{height:40px}}
+
+/* v1.5.1 – diary decimal keypad with save action */
+#bodyForm input[aria-controls="bodyPad"]{cursor:pointer}
+#bodyPadValue{font-size:26px;line-height:1;min-width:42px;text-align:right;font-variant-numeric:tabular-nums;color:var(--accent);overflow-wrap:anywhere}
+.body-pad .rep-pad-head{gap:6px}
+.body-pad .rep-pad-head button{padding:8px;white-space:nowrap;min-height:38px}
+.body-pad .rep-pad-head .grow{min-width:0}
+body.body-pad-open main{padding-bottom:380px}
+body.body-pad-open #toast{bottom:min(350px,76dvh)}
+
+.body-pad-hint{font-size:12px;color:var(--muted);margin-bottom:8px}
+.body-pad-actions{display:flex;gap:6px}
+.body-pad-actions button{flex:1;min-width:0}
+.body-pad-actions .primary{flex:2}
