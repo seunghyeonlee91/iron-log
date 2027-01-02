@@ -1,5 +1,5 @@
 // No secret/service-role keys. RLS protects each user's row.
-import {get,put} from './storage.js?v=1.6.0';
+import {get,put} from './storage.js?v=1.6.1';
 let config=null, session=null;
 export async function loadCloud(){config=await get('cloudConfig')||null;session=await get('cloudSession')||null;return {config,session}}
 export function info(){return {config,session}}

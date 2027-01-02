@@ -119,7 +119,4 @@ body.body-pad-open #toast{bottom:min(350px,76dvh)}
 .quick-group.complete{border-color:#527d45;background:#28402c}
 body.today-nav-open .group-title,body.today-nav-open .exercise{scroll-margin-top:136px}
 input[data-reps].rep-active:not(:disabled){border-color:var(--accent);outline:2px solid var(--accent);outline-offset:1px;box-shadow:0 0 0 4px #c5f47522;background:#19291d}
-.today-bottom-actions{display:flex;gap:8px;align-items:center}
-.today-bottom-actions .top-jump{flex:0 0 auto;white-space:nowrap;padding:10px;min-height:44px}
-.today-bottom-actions .primary{flex:1;min-width:0}
 @media(max-width:340px){.today-quick-nav{padding-inline:6px}.quick-group-grid{gap:3px}.quick-group{font-size:10px}.quick-group b{font-size:12px}}
