@@ -274,11 +274,23 @@ function historicalConfig(state,session,id){
  const group=prev?.group??ex?.groups?.[session.day]??'';
  return {name:prev?.name||ex?.name||id,group,assists:group==='숄더프레스'?['측면 어깨']:[],inferred:true,target:null};
 }
-// The lower-body plan counts exercise categories; fatigue counts anatomical overlaps.
-function muscleGroup(day,group){return day==='하'&&['레그프레스','레그익스텐션'].includes(group)?'대퇴사두':group}
+// Planning categories remain separate. Fatigue categories estimate shared muscle involvement.
+function muscleGroup(day,group){
+ if(day==='가'&&['인클라인','플랫','플라이'].includes(group))return '가슴';
+ if(day==='등'){
+  if(['광배 풀다운','광배 로우'].includes(group))return '광배';
+  if(group==='등상부 로우')return '등상부';
+ }
+ if(day==='하'&&['레그프레스','레그익스텐션'].includes(group))return '대퇴사두';
+ return group;
+}
 function fatigueConfig(day,config){
  const group=muscleGroup(day,config.group);
- const assists=[...(config.assists||[]),...(day==='하'&&config.group==='레그프레스'?['힙쓰러스트']:[])].map(g=>muscleGroup(day,g)).filter(g=>g!==group);
+ // A category-level approximation, not an anatomy/technique measurement.
+ const defaults=day==='하'&&config.group==='레그프레스'?['힙쓰러스트']:
+  day==='등'&&group==='등상부'?['광배 로우','광배 풀다운']:
+  day==='등'&&group==='광배'?['등상부 로우']:[];
+ const assists=[...(config.assists||[]),...defaults].map(g=>muscleGroup(day,g)).filter(g=>g!==group);
  return {...config,fatigueGroup:group,fatigueAssists:[...new Set(assists)]};
 }
 export function summarize(state,session){
